@@ -51,9 +51,6 @@ public final class DashcamPage {
     static long dcNoCamWall;               // 摄像头断流开始（wall ms）
     static long dcSegWallStart;            // 当前段开始（wall ms），分段写入失败时定位缺失
     static volatile int dcStartSeq;        // 起录令牌：停止/新起录会使旧探测回调失效
-    static String probePath;               // 存储探测缓存（同一目录 60s 内复用，避免每次重试卡慢盘）
-    static long probeWall;
-    static StorageProbe.Result probeRes;
 
     static boolean isOn() {
         return dcActive;
@@ -237,32 +234,53 @@ public final class DashcamPage {
         }
         dcRecovery.reset(); // 新一次启动意图，重置连续失败计数
         dcStartPending = true;
-        invalidateProbe(); // v3.150：每次手动起录重新测一次当前存储写入速度
+        // v3.151：不再每次手动起录都测速——按卷缓存 24h 复用；仅首次/换盘/过期/失败自愈时重测
         SentryCore.ensureUidUnlockThen(c, () -> startEngine(c));
     }
 
-    /** v3.150：存储探测缓存（同一目录 60s 内复用；手动起录会失效重测） */
-    static void invalidateProbe() {
-        probeRes = null;
-        probePath = null;
-        probeWall = 0;
-    }
+    private static final String PROBE_PREFS = "rec_probe_cache";
 
-    static synchronized StorageProbe.Result probeCached(File dcRoot) {
-        String p = dcRoot == null ? "" : dcRoot.getAbsolutePath();
-        long now = System.currentTimeMillis();
-        if (probeRes != null && p.equals(probePath) && now - probeWall < 60_000L) {
-            return probeRes;
+    /**
+     * v3.151：存储探测缓存（按卷指纹持久化，24h 内复用，不再每次起录写探针）。
+     * force=true 忽略缓存强制重测（失败自愈时识别 U 盘劣化；probe 失败结果不缓存）。
+     */
+    static synchronized StorageProbe.Result probeCached(android.content.Context c,
+                                                         File dcRoot, boolean force) {
+        String key = StorageProbe.cacheKey(dcRoot);
+        if (!force && c != null) {
+            try {
+                String v = c.getSharedPreferences(PROBE_PREFS,
+                        android.content.Context.MODE_PRIVATE).getString(key, null);
+                StorageProbe.Result hit = StorageProbe.decodeCache(v, dcRoot,
+                        System.currentTimeMillis(), StorageProbe.CACHE_TTL_MS);
+                if (hit != null) {
+                    return hit;
+                }
+            } catch (Throwable ignore) {
+            }
         }
         StorageProbe.Result r = StorageProbe.probe(dcRoot, StorageProbe.PROBE_BYTES);
-        probeRes = r;
-        probePath = p;
-        probeWall = now;
+        if (r.ok && c != null) {
+            try {
+                c.getSharedPreferences(PROBE_PREFS, android.content.Context.MODE_PRIVATE)
+                        .edit().putString(key, StorageProbe.encodeCache(dcRoot,
+                                System.currentTimeMillis(), r)).apply();
+            } catch (Throwable ignore) {
+            }
+        }
         return r;
     }
 
-    /** 启动引擎（异步：后台探测目标存储写入速度 → 主线程按探测结果决定档位/是否回落本机） */
+    /** 启动引擎（手动起录：优先用缓存测速结果，过期/换盘才重新写探针） */
     static void startEngine(final android.content.Context act) {
+        startEngine(act, false);
+    }
+
+    /**
+     * 启动引擎（异步：后台取存储探测结果 → 主线程按结果决定档位/是否回落本机）。
+     * forceProbe=true：忽略缓存重新测速（仅供录制失败自愈时调用）。
+     */
+    static void startEngine(final android.content.Context act, final boolean forceProbe) {
         final android.content.Context app = act.getApplicationContext() != null
                 ? act.getApplicationContext() : act;
         final int seq = ++dcStartSeq;
@@ -273,7 +291,7 @@ public final class DashcamPage {
                 if (d == null || d.label.startsWith("⚠")) {
                     pr = null;
                 } else {
-                    pr = probeCached(SentryStorage.dashcamRoot(d.dir)); // v3.150：U 盘写入测速
+                    pr = probeCached(app, SentryStorage.dashcamRoot(d.dir), forceProbe);
                 }
             } catch (Throwable t) {
                 pr = new StorageProbe.Result(false, 0, 0, "探测异常:" + t.getMessage());
@@ -623,7 +641,7 @@ public final class DashcamPage {
         dcRecovery.recordAttempt(now);
         AppCore.log("[行车记录仪] 失败自愈：" + why + " → " + d.reason);
         stopEngineInternal(act); // v3.150：自愈重启不闭合缺失区间（前后合并为一条）
-        startEngine(act); // 绕过 start() 的 dcRecovery.reset()，保持连续失败计数
+        startEngine(act, true); // v3.151：失败自愈强制重测写入速度（识别 U 盘劣化/换盘）
     }
 
     static void stopTick() {

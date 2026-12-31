@@ -43,7 +43,7 @@ done
 | `TestPropCatalog` | v3.148 属性目录：标签/车控 prop+area 唯一、安全带 5 区域补齐、伪条目域计数 | 10 |
 | `TestRecordFileGuard` | v3.149 落盘守卫：.part 临时名、1KB 转正门槛、改名覆盖、旧 .part/0 字节成片清理（不碰用户文件） | 52 |
 | `TestRecordGapLog` | v3.150 缺失台账：解析容错、追加/合并相邻/原因去重（最多3段）、短于1秒忽略、条数截断、按日期检索与文案 | 40 |
-| `TestStorageProbe` | v3.150 存储探测：写测速与临时文件清理、目录失败处理、慢盘降档/极慢回落本机/本机不降级阈值边界 | 37 |
+| `TestStorageProbe` | v3.150/151 存储探测：写测速与残留探针清理、慢盘降档/极慢回落本机阈值、按卷缓存编解码/TTL/换盘失效 | 62 |
 
 > 注意：`TripStore`/`TripRecorder`/`TripPage`/`EnergyStore`/`EnergyMonitor`/`EnergyPage`/
 > `InsightsPage`/`LedgerToolsPage`/`PropCapture`/`LedgerExport`/`ConfigSnapshotStore`/

@@ -54,6 +54,59 @@ public final class TestStorageProbe {
             eq("result toString ok", r.toString().contains("MB/s"), true);
             eq("result toString fail", r3.toString().startsWith("失败:"), true);
 
+            // v3.151：探针残留清理（只删本模块 .rec_probe_*.tmp）
+            File probeLeft = new File(root, ".rec_probe_123.tmp");
+            File other = new File(root, ".rec_probe_keep.txt");
+            fo = new FileOutputStream(probeLeft);
+            fo.write(1);
+            fo.close();
+            fo = new FileOutputStream(other);
+            fo.write(1);
+            fo.close();
+            eq("cleanupLeftovers 删除数", StorageProbe.cleanupLeftovers(root), 1);
+            eq("cleanupLeftovers 探针已删", probeLeft.exists(), false);
+            eq("cleanupLeftovers 非探针保留", other.exists(), true);
+            eq("cleanupLeftovers null", StorageProbe.cleanupLeftovers(null), 0);
+
+            // v3.151：按卷持久缓存编解码
+            long t = System.currentTimeMillis();
+            StorageProbe.Result fast = new StorageProbe.Result(true, 7.5, 120, "");
+            String enc = StorageProbe.encodeCache(root, t, fast);
+            eq("encode ok", enc.isEmpty(), false);
+            eq("encode 失败不缓存", StorageProbe.encodeCache(root, t,
+                    new StorageProbe.Result(false, 0, 5, "e")), "");
+            eq("encode null结果", StorageProbe.encodeCache(root, t, null), "");
+            StorageProbe.Result hit = StorageProbe.decodeCache(enc, root, t + 1000,
+                    StorageProbe.CACHE_TTL_MS);
+            eq("decode 命中", hit != null, true);
+            eq("decode 值", hit == null ? null : Math.round(hit.mbps * 10) / 10.0, 7.5);
+            eq("decode 缓存elapsed=0", hit == null ? -1L : hit.elapsedMs, 0L);
+            eq("缓存toString标缓存", hit == null ? "" : hit.toString().contains("缓存"), true);
+            eq("普通toString含ms", fast.toString().contains("120ms"), true);
+            eq("decode null值", StorageProbe.decodeCache(null, root, t,
+                    StorageProbe.CACHE_TTL_MS), null);
+            eq("decode 空串", StorageProbe.decodeCache("", root, t,
+                    StorageProbe.CACHE_TTL_MS), null);
+            eq("decode 坏串", StorageProbe.decodeCache("bad", root, t,
+                    StorageProbe.CACHE_TTL_MS), null);
+            eq("decode 指纹不符(换盘/换路径)", StorageProbe.decodeCache(enc, sub, t + 1000,
+                    StorageProbe.CACHE_TTL_MS), null);
+            eq("decode 刚过期", StorageProbe.decodeCache(enc, root,
+                    t + StorageProbe.CACHE_TTL_MS + 1, StorageProbe.CACHE_TTL_MS), null);
+            eq("decode 边界未过期", StorageProbe.decodeCache(enc, root,
+                    t + StorageProbe.CACHE_TTL_MS, StorageProbe.CACHE_TTL_MS) != null, true);
+            eq("decode 时间倒流", StorageProbe.decodeCache(enc, root, t - 1,
+                    StorageProbe.CACHE_TTL_MS), null);
+            eq("decode ttl=0", StorageProbe.decodeCache(enc, root, t + 1, 0), null);
+            eq("decode null目录", StorageProbe.decodeCache(enc, null, t + 1,
+                    StorageProbe.CACHE_TTL_MS), null);
+            eq("fingerprint 非空", StorageProbe.fingerprint(root).contains(root.getAbsolutePath()),
+                    true);
+            eq("fingerprint 不同目录不同", StorageProbe.fingerprint(root)
+                    .equals(StorageProbe.fingerprint(sub)), false);
+            eq("cacheKey 前缀", StorageProbe.cacheKey(root).startsWith("probe_"), true);
+            eq("cacheKey 稳定", StorageProbe.cacheKey(root), StorageProbe.cacheKey(root));
+
             // 决策：未探测/快速
             StorageProbe.Decision d0 = StorageProbe.decide(null, 2, 16, false);
             eq("decide null NORMAL", d0.action, StorageProbe.Action.NORMAL);

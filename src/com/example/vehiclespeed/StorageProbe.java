@@ -31,6 +31,13 @@ public final class StorageProbe {
     /** 慢盘自动降档后的码率上限（Mbps） */
     public static final int SLOW_CAP_MBPS = 4;
 
+    /** v3.151：测速结果缓存有效期（24 小时）——U 盘不频繁更换，不必每次起录都写探针 */
+    public static final long CACHE_TTL_MS = 24L * 3600L * 1000L;
+
+    /** 探针临时文件前缀/后缀（位于目标目录根，测完即删） */
+    public static final String PROBE_PREFIX = ".rec_probe_";
+    public static final String PROBE_SUFFIX = ".tmp";
+
     public static final class Result {
         public final boolean ok;
         public final double mbps;
@@ -46,8 +53,12 @@ public final class StorageProbe {
 
         @Override
         public String toString() {
-            return ok ? String.format(java.util.Locale.US, "%.1fMB/s(%dms)", mbps, elapsedMs)
-                    : ("失败:" + error);
+            if (!ok) {
+                return "失败:" + error;
+            }
+            return elapsedMs > 0
+                    ? String.format(java.util.Locale.US, "%.1fMB/s(%dms)", mbps, elapsedMs)
+                    : String.format(java.util.Locale.US, "%.1fMB/s(缓存)", mbps);
         }
     }
 
@@ -64,7 +75,9 @@ public final class StorageProbe {
             return new Result(false, 0, 0, "目录不可用:" + t.getMessage());
         }
         int total = bytes > 0 ? bytes : PROBE_BYTES;
-        File f = new File(dir, ".rec_probe_" + System.nanoTime() + ".tmp");
+        // v3.151：先清掉本进程早前异常退出遗留的探针临时文件（只认本模块命名）
+        cleanupLeftovers(dir);
+        File f = new File(dir, PROBE_PREFIX + System.nanoTime() + PROBE_SUFFIX);
         FileOutputStream fo = null;
         long t0 = System.nanoTime();
         try {
@@ -102,6 +115,90 @@ public final class StorageProbe {
                 }
             } catch (Throwable ignore) {
             }
+        }
+    }
+
+    /** 清理目录根下遗留的 .rec_probe_*.tmp（测速前调用；返回删除数量） */
+    public static int cleanupLeftovers(File dir) {
+        int n = 0;
+        if (dir == null || !dir.isDirectory()) {
+            return 0;
+        }
+        try {
+            File[] fs = dir.listFiles();
+            if (fs == null) {
+                return 0;
+            }
+            for (File o : fs) {
+                if (o == null || !o.isFile()) {
+                    continue;
+                }
+                String name = o.getName();
+                if (name.startsWith(PROBE_PREFIX) && name.endsWith(PROBE_SUFFIX)
+                        && o.delete()) {
+                    n++;
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+        return n;
+    }
+
+    /** 存储卷指纹：目录绝对路径 + 卷总容量（同挂载点换盘也能识别出来，缓存失效重测） */
+    public static String fingerprint(File dir) {
+        if (dir == null) {
+            return "";
+        }
+        long total = -1;
+        try {
+            total = dir.getTotalSpace();
+        } catch (Throwable ignore) {
+        }
+        return dir.getAbsolutePath() + "|" + total;
+    }
+
+    /** 持久化缓存键（按卷指纹散列，路径过长也适合做 SharedPreferences key） */
+    public static String cacheKey(File dir) {
+        return "probe_" + Integer.toHexString(fingerprint(dir).hashCode());
+    }
+
+    /** 编码缓存值：指纹\n时间戳\n速度MBps（仅缓存成功结果） */
+    public static String encodeCache(File dir, long wallMs, Result r) {
+        if (dir == null || r == null || !r.ok || r.mbps <= 0 || wallMs <= 0) {
+            return "";
+        }
+        return fingerprint(dir) + "\n" + wallMs + "\n"
+                + String.format(java.util.Locale.US, "%.3f", r.mbps);
+    }
+
+    /**
+     * 解码缓存：指纹匹配且在 TTL 内返回有效 Result（elapsedMs=0 表示缓存），否则 null。
+     * TTL 过期为 0、时间倒流、值损坏均视为无效（调用方需重测）。
+     */
+    public static Result decodeCache(String value, File dir, long nowWallMs, long ttlMs) {
+        if (value == null || value.isEmpty() || dir == null || ttlMs <= 0) {
+            return null;
+        }
+        String[] p = value.split("\n");
+        if (p.length < 3) {
+            return null;
+        }
+        if (!p[0].equals(fingerprint(dir))) {
+            return null;
+        }
+        try {
+            long wall = Long.parseLong(p[1].trim());
+            double mbps = Double.parseDouble(p[2].trim());
+            if (wall <= 0 || mbps <= 0 || Double.isNaN(mbps) || Double.isInfinite(mbps)) {
+                return null;
+            }
+            long age = nowWallMs - wall;
+            if (age < 0 || age > ttlMs) {
+                return null;
+            }
+            return new Result(true, mbps, 0, "");
+        } catch (Throwable ignore) {
+            return null;
         }
     }
 
