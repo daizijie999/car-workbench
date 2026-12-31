@@ -31,15 +31,16 @@ public final class FloatBall {
 
     static final String PREFS = "floatball";
 
-    /** v3.00：球径（车机大屏 28dp 太小点不中）；v3.38：36→44dp 美化加大 */
+    /** v3.00：球径（车机大屏 28dp 太小点不中）；v3.38：36→44dp 美化加大；v3.153：44→56dp 容纳双行温度 */
     static int BALL_DP(android.content.Context c) {
-        return dp(c, 44);
+        return dp(c, 56);
     }
 
     static WindowManager wm;
     static View ball;
     static View scrim;
     static ViewGroup panel;
+    static BallTempHub.Target ballTempTarget; // v3.153：球内温度文本绑定目标
 
     // ---------- 视图缓存（v3.01） ----------
     static LinearLayout cachedPanel;   // 缓存的整棵面板树（未挂到 WM 时也持有）
@@ -178,21 +179,16 @@ public final class FloatBall {
                 return;
             }
             final int size = BALL_DP(c);
-            View v = new View(c);
-            // v3.38：球美化——半透明深灰蓝底 + 青描边 + 白色圆心（LayerDrawable 居中），
-            // 按下变亮（touch 监听里改 gd 颜色），可拖动/吸边逻辑不变
+            // v3.153（用户确认方案 A）：白色圆心 → 56dp 圆内双行「内 23.5° / 外 18.0°」
+            // 保留半透明深灰蓝底 + 青描边 + 按压变亮；触摸/拖动/吸边/长按逻辑不变
             GradientDrawable gd = new GradientDrawable();
             gd.setShape(GradientDrawable.OVAL);
             gd.setColor(0xA622303B); // 半透明深灰蓝
             gd.setStroke(dp(c, 1), 0x8026C6DA); // 青描边（主题色）
-            GradientDrawable dot = new GradientDrawable();
-            dot.setShape(GradientDrawable.OVAL);
-            dot.setColor(0xFFF2F2F2);
-            int inset = (size - dp(c, 10)) / 2; // 10dp 圆心居中
-            android.graphics.drawable.LayerDrawable ld = new android.graphics.drawable.LayerDrawable(
-                    new android.graphics.drawable.Drawable[]{gd, dot});
-            ld.setLayerInset(1, inset, inset, inset, inset);
-            v.setBackground(ld);
+            BallTempHub.Target bt = new BallTempHub.Target();
+            LinearLayout v = BallTempHub.buildContent(c,
+                    c.getResources().getDisplayMetrics().density, bt);
+            v.setBackground(gd);
             WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                     size, size,
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -206,6 +202,8 @@ public final class FloatBall {
             lp.y = pos[1];
             wm.addView(v, lp);
             ball = v;
+            ballTempTarget = bt;
+            BallTempHub.register(c, bt); // v3.153：订阅/读取车内·车外温度
 
             final android.content.Context fc = c;
             final WindowManager.LayoutParams flp = lp;
@@ -287,6 +285,10 @@ public final class FloatBall {
             } catch (Throwable ignore) {
             }
             ball = null;
+        }
+        if (ballTempTarget != null) {
+            BallTempHub.unregister(ballTempTarget);
+            ballTempTarget = null;
         }
     }
 

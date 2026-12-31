@@ -115,6 +115,11 @@ public final class AppCore {
                 PropCapture.onEvent(sCtx, json);
             } catch (Throwable ignore) {
             }
+            // v3.153：悬浮球车内/车外温度（只消化 4 个温度属性；无悬浮球时立即返回）
+            try {
+                BallTempHub.onEvent(json);
+            } catch (Throwable ignore) {
+            }
             // v3.46：档位联动（进程级直调，不经 UI sink）——
             // 订阅合并里含 gearlink 的 557844012 时才解析到值，盲区拦截/Activity 生死不影响
             try {

@@ -8,12 +8,12 @@
 ```bash
 cd test
 javac -nowarn -d out \
-  ../src/com/example/vehiclespeed/{TripEngine,EnergyGuard,PavasValue,LedgerExporter,TripStats,ChargeCycleLedger,ConfigSnapshot,EventTimeline,PropRecorderCore,EdgeFilter,StorageLimitPolicy,RecoveryPolicy,WallpaperUpload,RecFormat,MediaName,CapacityEstimator,PropCatalog,RecordFileGuard,RecordGapLog,StorageProbe}.java \
+  ../src/com/example/vehiclespeed/{TripEngine,EnergyGuard,PavasValue,LedgerExporter,TripStats,ChargeCycleLedger,ConfigSnapshot,EventTimeline,PropRecorderCore,EdgeFilter,StorageLimitPolicy,RecoveryPolicy,WallpaperUpload,RecFormat,MediaName,CapacityEstimator,PropCatalog,RecordFileGuard,RecordGapLog,StorageProbe,BallTemp}.java \
   com/example/vehiclespeed/Test*.java
 for t in TestTripEngine TestEnergyGuard TestPavasValue TestLedgerExporter \
          TestTripStats TestChargeCycleLedger TestConfigSnapshot TestEventTimeline \
          TestPropRecorderCore TestEdgeFilter TestStorageLimitPolicy TestRecoveryPolicy \
-         TestWallpaperUpload TestRecFormat TestMediaName TestCapacityEstimator TestPropCatalog TestRecordFileGuard TestRecordGapLog TestStorageProbe; do
+         TestWallpaperUpload TestRecFormat TestMediaName TestCapacityEstimator TestPropCatalog TestRecordFileGuard TestRecordGapLog TestStorageProbe TestBallTemp; do
   java -cp out com.example.vehiclespeed.$t
 done
 ```
@@ -44,6 +44,7 @@ done
 | `TestRecordFileGuard` | v3.149 落盘守卫：.part 临时名、1KB 转正门槛、改名覆盖、旧 .part/0 字节成片清理（不碰用户文件） | 52 |
 | `TestRecordGapLog` | v3.150 缺失台账：解析容错、追加/合并相邻/原因去重（最多3段）、短于1秒忽略、条数截断、按日期检索与文案 | 40 |
 | `TestStorageProbe` | v3.150/151 存储探测：写测速与残留探针清理、慢盘降档/极慢回落本机阈值、按卷缓存编解码/TTL/换盘失效 | 62 |
+| `TestBallTemp` | v3.153 悬浮球温度：事件/原始 JSON 浮点与整数解析、prop 提取、-40~85 区间、车内有效位、1 位小数格式化与 -- | 49 |
 
 > 注意：`TripStore`/`TripRecorder`/`TripPage`/`EnergyStore`/`EnergyMonitor`/`EnergyPage`/
 > `InsightsPage`/`LedgerToolsPage`/`PropCapture`/`LedgerExport`/`ConfigSnapshotStore`/

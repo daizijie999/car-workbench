@@ -48,6 +48,7 @@ public final class FloatBall2 {
     static WindowManager wm2;          // 副屏专属 WM（createDisplayContext 派生）
     static android.view.Display disp;  // 当前副屏
     static View ball;
+    static BallTempHub.Target ballTempTarget; // v3.153：副屏球温度文本绑定
     static View scrim;
     static ViewGroup panel;
     static final Handler ui = new Handler(Looper.getMainLooper());
@@ -352,22 +353,17 @@ public final class FloatBall2 {
 
             ensureListener(c0); // 建球时顺带注册热插拔
 
-            final int size = dp(c, 44);
-            View v = new View(c0); // v3.110c 视图 context 对齐盲区（App context）
-            // 样式与主球同款：半透明深灰蓝底 + 青描边 + 白圆心
+            final int size = dp(c, 56); // v3.153：44→56dp 容纳双行温度
+            // v3.153（方案 A）：圆内双行「内 23.5° / 外 18.0°」；副屏密度/缩放与 dp() 同口径
             GradientDrawable gd = new GradientDrawable();
             gd.setShape(GradientDrawable.OVAL);
             gd.setColor(0xA622303B);
             gd.setStroke(dp(c, 1), 0x80B26CDA); // 副屏球用紫描边，与主屏青色区分
-            GradientDrawable dot = new GradientDrawable();
-            dot.setShape(GradientDrawable.OVAL);
-            dot.setColor(0xFFF2F2F2);
-            int inset = (size - dp(c, 10)) / 2;
-            android.graphics.drawable.LayerDrawable ld =
-                    new android.graphics.drawable.LayerDrawable(
-                            new android.graphics.drawable.Drawable[]{gd, dot});
-            ld.setLayerInset(1, inset, inset, inset, inset);
-            v.setBackground(ld);
+            float unit = (subDen > 0 ? subDen
+                    : c0.getResources().getDisplayMetrics().density) * scale(c);
+            BallTempHub.Target bt = new BallTempHub.Target();
+            LinearLayout v = BallTempHub.buildContent(c0, unit, bt);
+            v.setBackground(gd);
             WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                     size, size,
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -397,6 +393,8 @@ public final class FloatBall2 {
             }
             wm2 = w;
             ball = v;
+            ballTempTarget = bt;
+            BallTempHub.register(c0, bt); // v3.153：与主屏球共用温度数据源
 
             final android.content.Context fc = c0;
             final WindowManager.LayoutParams flp = lp;
@@ -489,6 +487,10 @@ public final class FloatBall2 {
             } catch (Throwable ignore) {
             }
             ball = null;
+        }
+        if (ballTempTarget != null) {
+            BallTempHub.unregister(ballTempTarget);
+            ballTempTarget = null;
         }
     }
 
@@ -594,7 +596,7 @@ public final class FloatBall2 {
     }
 
     static int BALL_DP2(android.content.Context c) {
-        return dp(c, 44);
+        return dp(c, 56); // v3.153：与球体同尺寸
     }
 
     static LinearLayout buildPanelTree(android.content.Context c) {
