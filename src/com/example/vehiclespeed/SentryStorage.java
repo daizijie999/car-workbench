@@ -270,7 +270,7 @@ public final class SentryStorage {
         java.util.List<StorageLimitPolicy.Session> policies = new java.util.ArrayList<>();
         long used = 0;
         for (File d : dirs) {
-            if (d.isDirectory() && d.getName().matches("\\d{14}")) {
+            if (d.isDirectory() && RecordFileGuard.isSessionDirName(d.getName())) { // v3.149 修正：会话目录为 yyyyMMdd_HHmmss，旧正则 \d{14} 永不匹配→满盘不删旧
                 long bytes = dirBytes(d);
                 sessions.add(d);
                 policies.add(new StorageLimitPolicy.Session(d.getName(), bytes));

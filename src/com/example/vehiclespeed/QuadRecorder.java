@@ -46,6 +46,8 @@ public final class QuadRecorder {
     private static final int LANE_MAX_H = 960;
     private static final int REC_FPS = 30;
     private static final long FRAME_MS = 33;    // ~30fps 渲染循环
+    private static final long CAMERA_WAIT_MS = 2500L; // v3.149：等摄像头出流上限（超时不起录、不建文件）
+    private static final long CAMERA_POLL_MS = 120L;  // v3.149：出流轮询间隔
 
     private static final String VERT =
             "attribute vec2 aPos;\n"
@@ -96,7 +98,9 @@ public final class QuadRecorder {
     private boolean stopRequested; // 初始化完成前下的停止单
 
     private MediaRecorder recorder;
-    private File recordFile;
+    private File recordFile;      // 对外正式文件名（<时间戳>_<模式>.mp4；录制期间尚不存在）
+    private File activeFile;      // v3.149：实际写入的临时文件（*.mp4.part；收尾成功才改名为 recordFile）
+    private long camWaitDeadline; // v3.149：等相机出流截止时刻（uptime）
 
     private File segDir;          // 当前段目录（startRecording/rotateSegment 注入）
     private String segTag = "QUAD";  // v3.148：模式标签（四向="QUAD" / 行车记录="DASH"），文件名=<目录时间戳>_<tag>.mp4
@@ -115,7 +119,7 @@ public final class QuadRecorder {
         Surface surface;
         int oesTex = -1;
         Size size;
-        boolean streaming;
+        volatile boolean streaming;
         final float[] mat = new float[16]; // P7a.5：纹理变换矩阵缓存（采样器复用）
     }
 
@@ -187,7 +191,27 @@ public final class QuadRecorder {
 
     /** P7a 心跳用：当前正在写的段文件 */
     public File currentFile() {
-        return recordFile;
+        return activeFile != null ? activeFile : recordFile; // v3.149：心跳看实际写入的 .part
+    }
+
+    /** v3.149：当前是否仍有摄像头在出流（主线程自愈判定相机被原车记录仪抢占） */
+    public boolean hasStreaming() {
+        for (Lane l : lanes) {
+            if (l != null && l.streaming) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private int streamingLanes() {
+        int n = 0;
+        for (Lane l : lanes) {
+            if (l != null && l.streaming) {
+                n++;
+            }
+        }
+        return n;
     }
 
     /** 开始录制（异步）：GL 线程起管线 → 四路开相机 → recorder 起录 */
@@ -251,21 +275,24 @@ public final class QuadRecorder {
             segDir = newDir; // 未起录（初始化窗口期）：只更新目录
             return;
         }
+        File nf = new File(newDir, MediaName.quadFileName(newDir.getName(), segTag)); // v3.148 时间戳_模式.mp4
+        File np = RecordFileGuard.partFile(nf); // v3.149：新段先写 .part，收尾成功才转正
+        MediaRecorder nmr = null;
+        EGLSurface ns = EGL14.EGL_NO_SURFACE;
         try {
-            File nf = new File(newDir, MediaName.quadFileName(newDir.getName(), segTag)); // v3.148 时间戳_模式.mp4
-            MediaRecorder nmr = buildRecorder(nf, outW, outH);
+            RecordFileGuard.discard(np);
+            nmr = buildRecorder(np, outW, outH);
             int[] attrs = {EGL14.EGL_NONE};
-            EGLSurface ns = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig,
+            ns = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig,
                     nmr.getSurface(), attrs, 0);
             if (ns == EGL14.EGL_NO_SURFACE) {
-                releaseOneRecorder(nmr);
-                reportRecError(recordFile, "切片失败: 新输出 surface 创建失败");
-                return;
+                throw new IllegalStateException("新输出 surface 创建失败");
             }
             // 换靶：新 surface 接帧 → 新段起录 → 旧段落盘 → 旧 surface 销毁
             EGL14.eglMakeCurrent(eglDisplay, ns, ns, eglContext);
             nmr.start();
             File of = recordFile;
+            File oa = activeFile;
             boolean ok = true;
             try {
                 recorder.stop();
@@ -274,11 +301,24 @@ public final class QuadRecorder {
             }
             releaseRecorder();
             EGL14.eglDestroySurface(eglDisplay, outSurface);
+            // v3.149：旧段只有 stop 成功且字节数达标才转正，否则删 .part（不留 0 字节成片）
+            boolean promoted = false;
+            if (oa != null && of != null) {
+                if (RecordFileGuard.shouldPromote(ok, oa.length())) {
+                    promoted = RecordFileGuard.promote(oa, of);
+                }
+                if (!promoted) {
+                    RecordFileGuard.discard(oa);
+                }
+            }
             recorder = nmr;
+            nmr = null; // 已交接
             recordFile = nf;
+            activeFile = np;
             outSurface = ns;
+            ns = EGL14.EGL_NO_SURFACE;
             scheduleFirstFrameCheck();
-            final boolean fok = ok;
+            final boolean fok = promoted;
             final File ffo = of;
             main.post(() -> {
                 if (listener != null) {
@@ -290,6 +330,26 @@ public final class QuadRecorder {
                 logFn.accept("四向 切片：输出靶切换成功（相机零重开）");
             }
         } catch (Exception e) {
+            // 切片失败：撤新 recorder/surface、删新段 .part，恢复旧 surface 继续录（绝不留下 0 字节文件）
+            if (nmr != null) {
+                releaseOneRecorder(nmr);
+            }
+            if (ns != EGL14.EGL_NO_SURFACE) {
+                try {
+                    EGL14.eglDestroySurface(eglDisplay, ns);
+                } catch (Throwable ignore) {
+                }
+            }
+            // 仅在尚未交接给 activeFile 时删临时文件（已交接说明新段已是当前录制，不能删）
+            if (np != null && !np.equals(activeFile)) {
+                RecordFileGuard.discard(np);
+            }
+            try {
+                if (outSurface != EGL14.EGL_NO_SURFACE) {
+                    EGL14.eglMakeCurrent(eglDisplay, outSurface, outSurface, eglContext);
+                }
+            } catch (Throwable ignore) {
+            }
             reportRecError(recordFile, "切片失败: " + e.getMessage());
         }
     }
@@ -307,6 +367,7 @@ public final class QuadRecorder {
         cancelFirstFrameCheck();
         recording = false;
         File f = recordFile;
+        File af = activeFile;
         boolean ok = false;
         try {
             if (recorder != null) {
@@ -317,6 +378,17 @@ public final class QuadRecorder {
             ok = false;
         }
         releaseRecorder();
+        // v3.149：stop 成功且达到最小字节数才把 .part 改名为正式 .mp4；否则删除，绝不留下 0 字节成片
+        boolean promoted = false;
+        if (af != null && f != null) {
+            if (RecordFileGuard.shouldPromote(ok, af.length())) {
+                promoted = RecordFileGuard.promote(af, f);
+            }
+            if (!promoted) {
+                RecordFileGuard.discard(af);
+            }
+        }
+        activeFile = null;
         if (auxEgl != EGL14.EGL_NO_SURFACE) { // v3.27：借帧 surface 随引擎释放
             EGL14.eglDestroySurface(eglDisplay, auxEgl);
             auxEgl = EGL14.EGL_NO_SURFACE;
@@ -334,7 +406,7 @@ public final class QuadRecorder {
             releaseLane(l);
         }
         releaseEgl();
-        final boolean fok = ok;
+        final boolean fok = promoted;
         final File ff = f;
         main.post(() -> {
             if (listener != null && ff != null) {
@@ -397,11 +469,36 @@ public final class QuadRecorder {
             if (stopRequested) {
                 return;
             }
-            prepareRecorder();
-            eglReady = true;
-            gl.postDelayed(renderTick, FRAME_MS);
+            // v3.149：先等摄像头出流再创建录制文件；被原车记录仪占用则直接失败，不产生 0 字节文件
+            camWaitDeadline = android.os.SystemClock.uptimeMillis() + CAMERA_WAIT_MS;
+            waitCameraThenPrepare();
         } catch (Throwable t) {
             fail("GL 管线初始化失败: " + t.getMessage());
+        }
+    }
+
+    /** v3.149：轮询等待至少一路摄像头出流；出流后才 prepareRecorder（避免空录/空文件） */
+    private void waitCameraThenPrepare() {
+        if (!running || stopRequested) {
+            return;
+        }
+        if (streamingLanes() > 0) {
+            try {
+                prepareRecorder();
+                eglReady = true;
+                gl.postDelayed(renderTick, FRAME_MS);
+            } catch (Throwable t) {
+                fail("GL 管线初始化失败: " + t.getMessage());
+            }
+            return;
+        }
+        if (android.os.SystemClock.uptimeMillis() >= camWaitDeadline) {
+            fail("未检测到摄像头画面（可能被原车记录仪占用），未创建录制文件");
+            return;
+        }
+        Handler gh = gl;
+        if (gh != null) {
+            gh.postDelayed(this::waitCameraThenPrepare, CAMERA_POLL_MS);
         }
     }
 
@@ -416,61 +513,91 @@ public final class QuadRecorder {
         return null;
     }
 
-    /** 备好 recorder + 绑其输入 surface 为 GL 输出 + 起录（P9a-2 核心） */
+    /** 备好 recorder + 绑其输入 surface 为 GL 输出 + 起录（P9a-2 核心；v3.149 写 .part，成功收尾才转正） */
     private void prepareRecorder() throws Exception {
-        recordFile = new File(segDir, MediaName.quadFileName(segDir.getName(), segTag)); // v3.148
+        File finalFile = new File(segDir, MediaName.quadFileName(segDir.getName(), segTag)); // v3.148
+        File part = RecordFileGuard.partFile(finalFile);
         try {
-            recorder = buildRecorder(recordFile, outW, outH);
-        } catch (Exception e) {
-            // v3.26：同比例逐级回落（高→标→省），不再跨比例回落 4:3
-            int[] fb = fallbackSize(outW, outH);
-            if (fb != null) {
+            RecordFileGuard.discard(part);
+            recordFile = finalFile;
+            activeFile = part;
+            try {
+                recorder = buildRecorder(part, outW, outH);
+            } catch (Exception e) {
+                // v3.26：同比例逐级回落（高→标→省），不再跨比例回落 4:3
+                int[] fb = fallbackSize(outW, outH);
+                if (fb == null) {
+                    throw e;
+                }
                 if (logFn != null) {
                     logFn.accept("四向 分辨率 " + outW + "×" + outH
                             + " prepare 失败，回落 " + fb[0] + "×" + fb[1]);
                 }
                 outW = fb[0];
                 outH = fb[1];
-                recorder = buildRecorder(recordFile, outW, outH);
-            } else {
-                throw e;
+                recorder = buildRecorder(part, outW, outH);
             }
+            int[] attrs = {EGL14.EGL_NONE};
+            outSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig,
+                    recorder.getSurface(), attrs, 0);
+            if (outSurface == EGL14.EGL_NO_SURFACE) {
+                throw new IllegalStateException("输出 EGL surface 创建失败");
+            }
+            EGL14.eglMakeCurrent(eglDisplay, outSurface, outSurface, eglContext);
+            recorder.start();
+            recording = true;
+            scheduleFirstFrameCheck();
+            notifyStarted();
+        } catch (Exception e) {
+            if (recorder != null) {
+                releaseOneRecorder(recorder);
+                recorder = null;
+            }
+            RecordFileGuard.discard(part); // v3.149：失败清掉 .part
+            activeFile = null;
+            if (outSurface != EGL14.EGL_NO_SURFACE) {
+                try {
+                    EGL14.eglDestroySurface(eglDisplay, outSurface);
+                } catch (Throwable ignore) {
+                }
+                outSurface = EGL14.EGL_NO_SURFACE;
+            }
+            throw e;
         }
-        int[] attrs = {EGL14.EGL_NONE};
-        outSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig,
-                recorder.getSurface(), attrs, 0);
-        if (outSurface == EGL14.EGL_NO_SURFACE) {
-            throw new IllegalStateException("输出 EGL surface 创建失败");
-        }
-        EGL14.eglMakeCurrent(eglDisplay, outSurface, outSurface, eglContext);
-        recorder.start();
-        recording = true;
-        scheduleFirstFrameCheck();
-        notifyStarted();
     }
 
     private MediaRecorder buildRecorder(File out, int w, int h) throws Exception {
         MediaRecorder mr = new MediaRecorder();
-        mr.setVideoSource(MediaRecorder.VideoSource.SURFACE);
-        mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
-        mr.setOutputFile(out.getAbsolutePath());
-        mr.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
-        mr.setVideoSize(w, h);
-        mr.setVideoEncodingBitRate(recBitRate);
-        mr.setVideoFrameRate(REC_FPS);
-        mr.prepare();
-        return mr;
+        try {
+            mr.setVideoSource(MediaRecorder.VideoSource.SURFACE);
+            mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            mr.setOutputFile(out.getAbsolutePath());
+            mr.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
+            mr.setVideoSize(w, h);
+            mr.setVideoEncodingBitRate(recBitRate);
+            mr.setVideoFrameRate(REC_FPS);
+            mr.prepare(); // prepare 会创建文件：失败立刻释放编码器并删掉半成品
+            return mr;
+        } catch (Exception e) {
+            try {
+                mr.release();
+            } catch (Throwable ignore) {
+            }
+            RecordFileGuard.discard(out);
+            throw e;
+        }
     }
 
-    /** 切段/起录后 2s 首帧确认：文件无数据 = 编码器没出帧 */
+    /** 切段/起录后 2s 首帧确认：实际写入的 .part 无数据 = 编码器没出帧（v3.149） */
     private void scheduleFirstFrameCheck() {
         cancelFirstFrameCheck();
         pendingVerify = () -> {
             pendingVerify = null;
-            if (!running || !recording || recordFile == null) {
+            File af = activeFile;
+            if (!running || !recording || af == null) {
                 return;
             }
-            if (recordFile.length() == 0) {
+            if (af.length() == 0) {
                 reportRecError(recordFile, "起录后 2s 无数据（首帧确认失败）");
             }
         };
@@ -912,6 +1039,25 @@ public final class QuadRecorder {
 
     private void fail(String msg) {
         running = false;
+        cancelFirstFrameCheck();
+        recording = false;
+        // v3.149：失败路径彻底清理——释放编码器、删未转正 .part（不留 0 字节成片）
+        try {
+            if (recorder != null) {
+                releaseOneRecorder(recorder);
+                recorder = null;
+            }
+        } catch (Throwable ignore) {
+        }
+        RecordFileGuard.discard(activeFile);
+        activeFile = null;
+        if (eglDisplay != EGL14.EGL_NO_DISPLAY && outSurface != EGL14.EGL_NO_SURFACE) {
+            try {
+                EGL14.eglDestroySurface(eglDisplay, outSurface);
+            } catch (Throwable ignore) {
+            }
+            outSurface = EGL14.EGL_NO_SURFACE;
+        }
         HandlerThread t = glThread;
         if (t != null) {
             t.quitSafely();

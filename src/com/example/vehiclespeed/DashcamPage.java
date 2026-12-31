@@ -39,6 +39,7 @@ public final class DashcamPage {
     static int dcSegCount;                 // 当前分段号
     static final RecoveryPolicy dcRecovery = new RecoveryPolicy(); // v3.144 失败自愈受限策略
     static long dcStartMono;               // 本轮启动时刻（uptime，判启动失败）
+    static long dcNoCamSince;              // v3.149：录制中摄像头全部断流起始（uptime），防黑屏空录
     // v3.147：本轮首次会话目录名（悬浮窗统计本轮总大小）+ 停止后保留末次状态供悬浮窗展示
     static String dcFirstSession;
     static long dcLastElapsedMs, dcLastBytes;
@@ -244,6 +245,13 @@ public final class DashcamPage {
         if (cleaned != null) {
             AppCore.log("记录仪P6 " + cleaned);
         }
+        // v3.149：清理历史残留 .part 与 0 字节成片（旧版本/拔盘/崩溃遗留），避免 U 盘垃圾文件堆积
+        int[] junk = RecordFileGuard.cleanupTree(dcRoot, null,
+                System.currentTimeMillis(), RecordFileGuard.STALE_PART_MS);
+        if (junk[0] > 0 || junk[1] > 0) {
+            AppCore.log("[行车记录仪] 清理残留文件：临时段 " + junk[0]
+                    + " 个，0 字节成片 " + junk[1] + " 个");
+        }
         File session = SentryStorage.newDashcamSession(dcRoot);
         AppCore.sessionDir = session;
         dcFirstSession = session.getName(); // v3.147：本轮首个会话（悬浮窗大小统计起点）
@@ -259,6 +267,7 @@ public final class DashcamPage {
         dcStartTs = 0;
         dcSegCount = 1;
         dcStartMono = android.os.SystemClock.elapsedRealtime();
+        dcNoCamSince = 0; // v3.149
         // 引擎：motionCb=null → 不建运动检测旁路（零检测开销，纯连续录制）
         AppCore.quadRec = new QuadRecorder(act, SentryPrefs.camIds(act),
                 makeDcListener(), AppCore::log, null);
@@ -294,6 +303,7 @@ public final class DashcamPage {
         }
         AppCore.quadRec = null;
         dcActive = false;
+        dcNoCamSince = 0; // v3.149
         updateStatus();
         SentryCore.syncSentryService(act); // 无其他录制则撤前台服务（幂等）
     }
@@ -309,6 +319,10 @@ public final class DashcamPage {
             @Override
             public void onError(String camId, String msg) {
                 AppCore.log("✗ [行车记录仪] " + msg);
+                // v3.149：启动失败（如相机被原车记录仪占用）且引擎已不可录 → 清空会话目录，避免空目录堆积
+                if (AppCore.quadRec == null || !AppCore.quadRec.isRecording()) {
+                    SentryStorage.tidySession(AppCore.sessionDir);
+                }
                 updateStatus();
             }
 
@@ -431,16 +445,37 @@ public final class DashcamPage {
                     return;
                 }
                 MainActivity act = AppCore.liveActivity();
-                boolean recording = AppCore.quadRec != null && AppCore.quadRec.isRecording();
+                QuadRecorder qr = AppCore.quadRec;
+                boolean recording = qr != null && qr.isRecording();
+                long now = android.os.SystemClock.elapsedRealtime();
                 if (recording) {
-                    dcRecovery.recordSuccess(); // v3.144：确认进入录制，清零连续失败
-                    if (act != null && tvDcStatus != null) {
-                        tvDcStatus.setText("● 录制中（" + elapsedStr()
-                                + " · 第 " + dcSegCount + " 段）");
+                    if (qr.hasStreaming()) {
+                        dcRecovery.recordSuccess(); // v3.144：确认进入录制且画面正常，清零连续失败
+                        dcNoCamSince = 0;
+                        if (act != null && tvDcStatus != null) {
+                            tvDcStatus.setText("● 录制中（" + elapsedStr()
+                                    + " · 第 " + dcSegCount + " 段）");
+                        }
+                    } else {
+                        // v3.149：摄像头被原车记录仪抢占 → 全部断流仍写黑帧属无效录制，超 6s 自愈
+                        if (dcNoCamSince == 0) {
+                            dcNoCamSince = now;
+                        } else if (now - dcNoCamSince > 6000L) {
+                            dcNoCamSince = 0;
+                            recoverDc(AppCore.ctx(), "摄像头画面中断（可能被原车记录仪占用）");
+                            AppCore.ui.postDelayed(this, 1000);
+                            return;
+                        }
+                        if (act != null && tvDcStatus != null) {
+                            tvDcStatus.setText("⚠ 摄像头画面中断（可能被原车记录仪占用）");
+                        }
                     }
-                } else if (android.os.SystemClock.elapsedRealtime() - dcStartMono > 6000L) {
-                    // v3.144：启动后 6s 仍未进入录制 → 判定启动失败，受限自愈
-                    recoverDc(AppCore.ctx(), "引擎启动后未进入录制状态");
+                } else {
+                    dcNoCamSince = 0;
+                    if (now - dcStartMono > 6000L) {
+                        // v3.144：启动后 6s 仍未进入录制 → 判定启动失败，受限自愈
+                        recoverDc(AppCore.ctx(), "引擎启动后未进入录制状态（可能相机被原车记录仪占用）");
+                    }
                 }
                 AppCore.ui.postDelayed(this, 1000);
             }

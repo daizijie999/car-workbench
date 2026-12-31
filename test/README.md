@@ -8,12 +8,12 @@
 ```bash
 cd test
 javac -nowarn -d out \
-  ../src/com/example/vehiclespeed/{TripEngine,EnergyGuard,PavasValue,LedgerExporter,TripStats,ChargeCycleLedger,ConfigSnapshot,EventTimeline,PropRecorderCore,EdgeFilter,StorageLimitPolicy,RecoveryPolicy,WallpaperUpload,RecFormat,MediaName,CapacityEstimator,PropCatalog}.java \
+  ../src/com/example/vehiclespeed/{TripEngine,EnergyGuard,PavasValue,LedgerExporter,TripStats,ChargeCycleLedger,ConfigSnapshot,EventTimeline,PropRecorderCore,EdgeFilter,StorageLimitPolicy,RecoveryPolicy,WallpaperUpload,RecFormat,MediaName,CapacityEstimator,PropCatalog,RecordFileGuard}.java \
   com/example/vehiclespeed/Test*.java
 for t in TestTripEngine TestEnergyGuard TestPavasValue TestLedgerExporter \
          TestTripStats TestChargeCycleLedger TestConfigSnapshot TestEventTimeline \
          TestPropRecorderCore TestEdgeFilter TestStorageLimitPolicy TestRecoveryPolicy \
-         TestWallpaperUpload TestRecFormat TestMediaName TestCapacityEstimator TestPropCatalog; do
+         TestWallpaperUpload TestRecFormat TestMediaName TestCapacityEstimator TestPropCatalog TestRecordFileGuard; do
   java -cp out com.example.vehiclespeed.$t
 done
 ```
@@ -41,6 +41,7 @@ done
 | `TestMediaName` | v3.148 录制命名：时间戳_类型/方位.mp4 生成、旧命名兼容、回放中文来源标签、来源排序优先级 | 36 |
 | `TestCapacityEstimator` | v3.148 电池容量能量/SOC 自校准：采样区间门槛、5 样本+30s 稳定、中位数抗抖、离群 15% 拒绝、重置 | 32 |
 | `TestPropCatalog` | v3.148 属性目录：标签/车控 prop+area 唯一、安全带 5 区域补齐、伪条目域计数 | 10 |
+| `TestRecordFileGuard` | v3.149 落盘守卫：.part 临时名、1KB 转正门槛、改名覆盖、旧 .part/0 字节成片清理（不碰用户文件） | 52 |
 
 > 注意：`TripStore`/`TripRecorder`/`TripPage`/`EnergyStore`/`EnergyMonitor`/`EnergyPage`/
 > `InsightsPage`/`LedgerToolsPage`/`PropCapture`/`LedgerExport`/`ConfigSnapshotStore`/
