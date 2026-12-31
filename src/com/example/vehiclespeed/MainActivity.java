@@ -337,13 +337,7 @@ public class MainActivity extends Activity {
     }
 
     // ---- P10a：常驻保活（v2.67） ----
-    // v2.73 导航折叠：长名/短名映射（顺序与布局一致）
-    private static final String[][] NAV_TEXT = {
-            {"面板", "面板"}, {"工作流", "工作"}, {"工具", "工具"}, {"哨兵", "哨兵"},
-            {"行车记录", "记录"}, // v3.27
-            {"四向", "四向"}, {"回放", "回放"}, {"振动", "振动"},
-            {"终端", "终端"}, {"互传", "互传"}, {"盲区", "盲区"},
-            {"应用", "应用"}, {"关于", "关于"}}; // v3.50 关于
+    // v3.148：导航标签/顺序/能力开关统一由 NavRegistry 管理（移除旧 NAV_TEXT 手工映射）
     private LinearLayout navCol;
     private TextView btnNavFold, navG1, navG2, navG3;
     private boolean navFolded;
@@ -356,7 +350,14 @@ public class MainActivity extends Activity {
         navG2 = (TextView) findViewById(R.id.navG2);
         navG3 = (TextView) findViewById(R.id.navG3);
         btnNavFold.setOnClickListener(v -> toggleNavFold());
-        navFolded = getSharedPreferences("ui", MODE_PRIVATE).getBoolean("nav_folded", false);
+        android.content.SharedPreferences sp = getSharedPreferences("ui", MODE_PRIVATE);
+        if (sp.contains("nav_folded")) {
+            navFolded = sp.getBoolean("nav_folded", false);
+        } else {
+            // v3.148：窄屏（手机）首次启动默认折叠导航，把宽度让给页面区
+            navFolded = getResources().getConfiguration().screenWidthDp < 480;
+        }
+        NavRegistry.applyVisibility(this);
         applyNavFold(false);
     }
 
@@ -368,15 +369,8 @@ public class MainActivity extends Activity {
     }
 
     private void applyNavFold(boolean animate) {
-        TextView[] items = {navPanel, navWorkflow, navTools, navSentry, navDashcam, navQuad,
-                navPlayback, navVib, navTerm, navShare, navBlind, navApps, navAbout};
         TextView[] groups = {navG1, navG2, navG3};
-        for (int i = 0; i < items.length; i++) {
-            items[i].setText(NAV_TEXT[i][navFolded ? 1 : 0]);
-            items[i].setGravity(navFolded
-                    ? android.view.Gravity.CENTER : android.view.Gravity.START
-                    | android.view.Gravity.CENTER_VERTICAL);
-        }
+        NavRegistry.applyFold(this, navFolded); // v3.148：单一注册表驱动（含行程/能量/洞察/数据/回放顺序）
         for (TextView g : groups) {
             g.setVisibility(navFolded ? View.GONE : View.VISIBLE);
         }
@@ -995,6 +989,9 @@ public class MainActivity extends Activity {
 
     /** UI-2 页面切换：四页 visibility + 侧栏选中高亮；进工作流页时拉一次数据 */
     void showPage(String which) { // v2.88 包内可见（PlayPage 导航回调）
+        if (!NavRegistry.isAllowed(which)) {
+            which = "panel"; // v3.148：能力开关隐藏的页面禁止进入，回退状态面板
+        }
         pagePanel.setVisibility("panel".equals(which) ? View.VISIBLE : View.GONE);
         pageWorkflow.setVisibility("workflow".equals(which) ? View.VISIBLE : View.GONE);
         pageTools.setVisibility("tools".equals(which) ? View.VISIBLE : View.GONE);
@@ -1019,23 +1016,7 @@ public class MainActivity extends Activity {
         pageApps.setVisibility("apps".equals(which) ? View.VISIBLE : View.GONE); // v2.85
         pageAbout.setVisibility("about".equals(which) ? View.VISIBLE : View.GONE); // v3.50
         // P2：选中态交给 selector（state_selected 驱动主色竖条 + 底色 + 文字色）
-        navPanel.setSelected("panel".equals(which));
-        navWorkflow.setSelected("workflow".equals(which));
-        navTools.setSelected("tools".equals(which));
-        navSentry.setSelected("sentry".equals(which));
-        navDashcam.setSelected("dashcam".equals(which)); // v3.27
-        navTrip.setSelected("trip".equals(which)); // v3.134
-        navEnergy.setSelected("energy".equals(which)); // v3.135
-        navInsight.setSelected("insight".equals(which));
-        navDataTools.setSelected("datatools".equals(which));
-        navQuad.setSelected("quad".equals(which));
-        navPlayback.setSelected("playback".equals(which));
-        navVib.setSelected("vibration".equals(which));
-        navTerm.setSelected("term".equals(which));
-        navShare.setSelected("share".equals(which));
-        navBlind.setSelected("blind".equals(which));
-        navApps.setSelected("apps".equals(which)); // v2.85
-        navAbout.setSelected("about".equals(which)); // v3.50
+        NavRegistry.updateSelected(this, which); // v3.148：选中态统一刷新
         if ("sentry".equals(which)) {
             SentryCore.refreshSentryDirSpinner(this); // v3.146：进页重读本机/U盘存储候选
         }

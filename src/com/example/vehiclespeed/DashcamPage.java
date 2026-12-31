@@ -262,7 +262,7 @@ public final class DashcamPage {
         // 引擎：motionCb=null → 不建运动检测旁路（零检测开销，纯连续录制）
         AppCore.quadRec = new QuadRecorder(act, SentryPrefs.camIds(act),
                 makeDcListener(), AppCore::log, null);
-        AppCore.quadRec.startRecording(session, "dc", mbps, sz);
+        AppCore.quadRec.startRecording(session, "DASH", mbps, sz);
         lastDcMbps = mbps;
         updateStatus();
         // v1.98 同款：发起即出通知（引擎初始化异步，recording 置位等起录）

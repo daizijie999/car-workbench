@@ -88,6 +88,9 @@ public final class TripRecorder {
     private static volatile boolean sInfoProbed;
     private static volatile long sInfoProbeAt;
     private static long sTickCount;
+    private static final CapacityEstimator sCapEst = new CapacityEstimator(); // v3.148 能量/SOC 自校准
+    private static volatile double sInfoRawCap = Double.NaN;
+    private static volatile double sInfoCapKwh = Double.NaN;
     private static final List<TripEngine.Trip> sTrips = new ArrayList<>();
 
     private TripRecorder() {
@@ -99,6 +102,7 @@ public final class TripRecorder {
             return;
         }
         appCtx = c.getApplicationContext();
+        sCapEst.reset(); // v3.148：新进程重新采样校准
         engine = new TripEngine();
         engine.setCapacityKwh(TripStore.effectiveCapacityKwh(appCtx));
         engine.setFuelTankL(TripStore.fuelTankL(appCtx));
@@ -138,6 +142,11 @@ public final class TripRecorder {
         if (engine == null || appCtx == null) {
             return;
         }
+        IVehicleBridge b0 = AppCore.bridge;
+        sTickCount++;
+        if (b0 != null && sTickCount % EXTRA_READ_EVERY == 0) {
+            calibrateCapacity(b0); // v3.148：容量校准不依赖是否正在行程（自动记录关也可校准）
+        }
         boolean auto = TripStore.autoEnabled(appCtx);
         boolean running = engine.isRunning();
         if (!auto && !running) {
@@ -150,7 +159,6 @@ public final class TripRecorder {
         s.mono = SystemClock.elapsedRealtime();
         s.wall = System.currentTimeMillis();
         IVehicleBridge b = AppCore.bridge;
-        sTickCount++;
         if (b != null) {
             probeVehicleInfo(b);
             s.speedKmh = readFloat(b, P_SPEED);
@@ -240,17 +248,32 @@ public final class TripRecorder {
             double levelWh = readFloat(b, EV_BATTERY_LEVEL);
             double socNow = readFloat(b, P_SOC);
             double capKwh = TripEngine.parseCapacityKwh(capRaw, levelWh, socNow);
+            sInfoRawCap = capRaw;
+            sInfoCapKwh = capKwh;
             if (!Double.isNaN(capKwh)) {
-                double old = TripStore.vehicleCapacityKwh(appCtx);
-                TripStore.setVehicleCapacityKwh(appCtx, capKwh);
-                AppCore.log(LOG + "电池容量源：INFO_EV_BATTERY_CAPACITY 原值=" + fmt1(capRaw)
-                        + "，EV_BATTERY_LEVEL=" + fmt1(levelWh) + "，SOC=" + fmt1(socNow)
-                        + " → 采信 " + fmt1(capKwh) + " kWh"
-                        + (Double.isNaN(old) || Math.abs(old - capKwh) > 0.05 ? "" : "（未变）"));
+                String curSrc = TripStore.vehicleCapacitySource(appCtx);
+                double curVal = TripStore.vehicleCapacityKwh(appCtx);
+                boolean bms = "bms_energy".equals(curSrc) && !Double.isNaN(curVal);
+                if (bms) {
+                    double diff = Math.abs(curVal - capKwh) / curVal;
+                    // v3.148：已有能量/SOC 校准值时，INFO 仅作一致性参考，不覆盖校准值
+                    AppCore.log(LOG + "电池容量：INFO 原值=" + fmt1(capRaw) + " → " + fmt1(capKwh)
+                            + " kWh，与能量/SOC 校准值 " + fmt1(curVal) + " 偏差 "
+                            + String.format(java.util.Locale.US, "%.0f%%", diff * 100.0)
+                            + (diff <= 0.15 ? "（一致，保留校准值）" : "（不一致，忽略 INFO，保留校准值）"));
+                } else {
+                    double old = TripStore.vehicleCapacityKwh(appCtx);
+                    TripStore.setVehicleCapacityKwh(appCtx, capKwh, "info");
+                    AppCore.log(LOG + "电池容量源：INFO_EV_BATTERY_CAPACITY 原值=" + fmt1(capRaw)
+                            + "，EV_BATTERY_LEVEL=" + fmt1(levelWh) + "，SOC=" + fmt1(socNow)
+                            + " → 采信 " + fmt1(capKwh) + " kWh（待能量/SOC 校准确认）"
+                            + (Double.isNaN(old) || Math.abs(old - capKwh) > 0.05 ? "" : "（未变）"));
+                }
             } else {
                 AppCore.log(LOG + "电池容量：INFO 原值=" + fmt1(capRaw)
-                        + "（无法判定/不在合理 Wh 区间，已忽略，不再错误 clamp）→ 使用"
-                        + ("manual".equals(TripStore.capacitySource(appCtx)) ? "手动值" : "内置默认值"));
+                        + "（无法判定/不在合理 Wh 区间，已忽略）→ 使用"
+                        + ("manual".equals(TripStore.capacitySource(appCtx)) ? "手动值"
+                        : "bms_energy".equals(TripStore.capacitySource(appCtx)) ? "能量/SOC 校准值" : "内置默认值"));
             }
             double tankRaw = readFloat(b, INFO_FUEL_CAPACITY);
             if (!Double.isNaN(tankRaw) && tankRaw > 0) {
@@ -297,36 +320,45 @@ public final class TripRecorder {
         return (!Double.isNaN(v) && v > 0) ? v : Double.NaN;
     }
 
-    private static double readFloat(IVehicleBridge b, long prop) {
+    /**
+     * v3.148：电池容量自校准（参考面板能量状态读取：HZ_BMS8_STATEOFENERGY kwh ÷ SOC%）。
+     * 仅采样稳定窗口；稳定后覆盖旧的车机值并标记 bms_energy，同时落盘诊断值供行程页查看。
+     */
+    private static void calibrateCapacity(IVehicleBridge b) {
         try {
-            JSONObject o = new JSONObject(b.getRawProp(prop, 0));
-            JSONArray f = o.optJSONArray("floatValues");
-            if (f != null && f.length() > 0) {
-                return f.optDouble(0, Double.NaN);
+            double soc = VehicleSignals.readFloat(b, VehicleSignals.P_SOC);
+            double energy = VehicleSignals.readEnergyKwh(b);
+            long mono = SystemClock.elapsedRealtime();
+            CapacityEstimator.Result r = sCapEst.add(mono, soc, energy);
+            if (r != null) {
+                double old = TripStore.vehicleCapacityKwh(appCtx);
+                boolean wasBms = "bms_energy".equals(TripStore.vehicleCapacitySource(appCtx));
+                TripStore.setVehicleCapacityKwh(appCtx, r.capacityKwh, "bms_energy");
+                if (engine != null) {
+                    engine.setCapacityKwh(TripStore.effectiveCapacityKwh(appCtx));
+                }
+                if (!wasBms || Double.isNaN(old) || Math.abs(old - r.capacityKwh) > 0.05) {
+                    AppCore.log(LOG + "电池容量源：能量/SOC 校准 = " + fmt1(energy) + " kWh ÷ "
+                            + fmt1(soc) + "% → " + fmt1(r.capacityKwh) + " kWh（样本 "
+                            + r.samples + "，最大偏差 "
+                            + String.format(java.util.Locale.US, "%.1f%%", r.spread * 100.0)
+                            + "，跨度 " + (r.spanMs / 1000) + "s）");
+                }
             }
-            JSONArray i = o.optJSONArray("int32Values");
-            if (i != null && i.length() > 0) {
-                return i.optInt(0, Integer.MIN_VALUE);
-            }
-        } catch (Throwable ignore) {
+            TripStore.setCapacityDiag(appCtx, soc, energy,
+                    r != null ? r.capacityKwh : sCapEst.lastDerivedKwh(),
+                    sInfoRawCap, sInfoCapKwh);
+        } catch (Throwable t) {
+            AppCore.log(LOG + "容量校准采样失败: " + t.getMessage());
         }
-        return Double.NaN;
+    }
+
+    private static double readFloat(IVehicleBridge b, long prop) {
+        return VehicleSignals.readFloat(b, prop);
     }
 
     private static int readInt(IVehicleBridge b, long prop) {
-        try {
-            JSONObject o = new JSONObject(b.getRawProp(prop, 0));
-            JSONArray i = o.optJSONArray("int32Values");
-            if (i != null && i.length() > 0) {
-                return i.optInt(0, -1);
-            }
-            JSONArray f = o.optJSONArray("floatValues");
-            if (f != null && f.length() > 0) {
-                return (int) Math.round(f.optDouble(0, -1));
-            }
-        } catch (Throwable ignore) {
-        }
-        return -1;
+        return VehicleSignals.readInt(b, prop);
     }
 
     // ---------------- 现场快照 / 崩溃恢复 ----------------

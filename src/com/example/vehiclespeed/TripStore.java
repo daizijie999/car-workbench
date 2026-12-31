@@ -28,7 +28,9 @@ public final class TripStore {
     private static final String PREFS = "trip";
     private static final String KEY_AUTO = "auto";
     private static final String KEY_CAP = "cap_kwh";          // 仅用户手动覆盖时写入
-    private static final String KEY_VEH_CAP = "vehicle_cap_kwh"; // 车机 INFO_EV_BATTERY_CAPACITY 读取值
+    private static final String KEY_VEH_CAP = "vehicle_cap_kwh"; // 车机读取/校准后的容量
+    private static final String KEY_VEH_CAP_SRC = "vehicle_cap_src"; // v3.148：bms_energy / info
+    private static final String KEY_CAP_DIAG = "cap_diag";       // v3.148：容量读数诊断 JSON
     private static final String KEY_FUEL_TANK = "fuel_tank_l";   // 车机 INFO_FUEL_CAPACITY 读取值
 
     public static final double DEFAULT_CAP_KWH = 40.0; // 哪吒 L 增程版约 40.3kWh
@@ -84,24 +86,62 @@ public final class TripStore {
     }
 
     public static void setVehicleCapacityKwh(Context c, double v) {
+        setVehicleCapacityKwh(c, v, "info");
+    }
+
+    public static void setVehicleCapacityKwh(Context c, double v, String source) {
         if (v > 0 && !Double.isNaN(v)) {
             c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                    .edit().putFloat(KEY_VEH_CAP, (float) clampCap(v)).apply();
+                    .edit().putFloat(KEY_VEH_CAP, (float) clampCap(v))
+                    .putString(KEY_VEH_CAP_SRC, source == null ? "info" : source)
+                    .apply();
         }
     }
 
-    /** 容量来源：manual=手动覆盖 / vehicle=车机读取 / default=内置默认。 */
+    /** 车辆容量值来源：bms_energy（能量/SOC 自校准） / info（标准 INFO 属性）；无值返回空串 */
+    public static String vehicleCapacitySource(Context c) {
+        String s = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_VEH_CAP_SRC, "");
+        if (s.isEmpty() && !Double.isNaN(vehicleCapacityKwh(c))) {
+            return "info"; // 旧版本只写过 KEY_VEH_CAP：按 INFO 来源兼容
+        }
+        return s;
+    }
+
+    /** 容量来源：manual=手动覆盖 / bms_energy=能量/SOC校准 / info=车机INFO / default=内置默认。 */
     public static String capacitySource(Context c) {
         if (hasManualCap(c)) {
             return "manual";
         }
         if (!Double.isNaN(vehicleCapacityKwh(c))) {
-            return "vehicle";
+            return "bms_energy".equals(vehicleCapacitySource(c)) ? "bms_energy" : "info";
         }
         return "default";
     }
 
-    /** 实际用于电耗估算的容量：手动 > 车机读取 > 默认 40kWh。 */
+    /** v3.148：容量读数诊断（soc%, energyKwh, derivedKwh, infoRaw, infoCapKwh） */
+    public static void setCapacityDiag(Context c, double soc, double energyKwh,
+                                       double derivedKwh, double infoRaw, double infoCapKwh) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("soc", soc);
+            o.put("energy", energyKwh);
+            o.put("derived", derivedKwh);
+            o.put("infoRaw", infoRaw);
+            o.put("infoCap", infoCapKwh);
+            o.put("wall", System.currentTimeMillis());
+            c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit().putString(KEY_CAP_DIAG, o.toString()).apply();
+        } catch (Throwable ignore) {
+        }
+    }
+
+    public static String capacityDiag(Context c) {
+        return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_CAP_DIAG, "");
+    }
+
+    /** 实际用于电耗估算的容量：手动 > 能量/SOC 校准或车机 INFO > 默认 40kWh。 */
     public static double effectiveCapacityKwh(Context c) {
         if (hasManualCap(c)) {
             return capacityKwh(c);

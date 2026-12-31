@@ -358,12 +358,14 @@ static MainActivity sTickAct; // v3.12 P6：闭包所属代（换代重建，不
                         } else {
                             java.util.List<java.io.File> lst = byDir.computeIfAbsent(dir,
                                     k -> new java.util.ArrayList<>());
-                            if (f.getName().equals("quad.mp4")) {
-                                lst.add(0, f); // quad 优先
-                            } else {
-                                lst.add(f);
-                            }
+                            lst.add(f);
                         }
+                    }
+                    // v3.148：按来源优先级排序（行车 > 四向 > 前 > 后 > 左 > 右），新旧命名同规则
+                    for (java.util.List<java.io.File> lst : byDir.values()) {
+                        lst.sort((a, b) -> Integer.compare(
+                                MediaName.sourcePriority(a.getName()),
+                                MediaName.sourcePriority(b.getName())));
                     }
                 }
                 // 行数据：目录 / 事件数 / 路别摘要 / 大小MB / 视频文件列表
@@ -405,10 +407,20 @@ static MainActivity sTickAct; // v3.12 P6：闭包所属代（换代重建，不
         });
     }
 
-    /** 目录内视频文件：v3.28 dc.mp4（行车）优先，其次 quad.mp4，再次四路 */
+    /** 目录内视频文件：v3.148 同时识别新命名（时间戳_类型/方位）与旧固定名；行车优先>四向>前>后>左>右 */
     static java.io.File[] listVideoFiles(java.io.File sd) {
         java.util.List<java.io.File> out = new java.util.ArrayList<>();
-        String[] names = {"dc.mp4", "quad.mp4", "front.mp4", "rear.mp4", "left.mp4", "right.mp4"};
+        String d = sd.getName();
+        String[] names = {
+                MediaName.quadFileName(d, "DASH"),
+                MediaName.quadFileName(d, "QUAD"),
+                MediaName.sentryFileName(d, "front"),
+                MediaName.sentryFileName(d, "rear"),
+                MediaName.sentryFileName(d, "left"),
+                MediaName.sentryFileName(d, "right"),
+                // 旧命名兼容
+                "dc.mp4", "quad.mp4", "front.mp4", "rear.mp4", "left.mp4", "right.mp4"
+        };
         for (String n : names) {
             java.io.File f = new java.io.File(sd, n);
             if (f.exists() && f.length() > 0) {
@@ -468,19 +480,32 @@ static MainActivity sTickAct; // v3.12 P6：闭包所属代（换代重建，不
             llPlayList.addView(tv);
             return;
         }
+        String lastDate = "";
         for (Object[] row : rows) {
             java.io.File sd = (java.io.File) row[0];
             int evCount = (Integer) row[1];
             int[] laneCnt = (int[]) row[2];
             long mb = (Long) row[3];
             java.io.File[] vids = (java.io.File[]) row[4];
+            String timeText = MediaName.displayTime(sd.getName());
+            String dateKey = timeText.length() >= 10 ? timeText.substring(0, 10) : timeText;
+            if (!dateKey.equals(lastDate)) { // v3.148：按日期分组显示
+                lastDate = dateKey;
+                android.widget.TextView dh = new android.widget.TextView(act);
+                dh.setText("── " + dateKey + " ──");
+                dh.setTextSize(11);
+                dh.setPadding(8, 14, 8, 2);
+                dh.setTextColor(0xFF7FBFFF);
+                llPlayList.addView(dh);
+            }
             StringBuilder sb = new StringBuilder();
-            // v3.28：行车记录仪会话（父目录为 Dashcam）加前缀区分，无事件概念显示「连续录」
+            // v3.148：行车记录仪会话（父目录为 Dashcam）加前缀；会话显示可读时间与来源语义
             boolean dcSess = sd.getParentFile() != null
                     && "Dashcam".equals(sd.getParentFile().getName());
-            sb.append(dcSess ? "[行车] " : "")
-                    .append(evCount > 0 ? "⚠ " : "").append(sd.getName())
-                    .append("   ").append(vids.length == 1 ? "四向" : vids.length + "路")
+            sb.append(dcSess ? "[行车记录] " : "[录像] ")
+                    .append(evCount > 0 ? "⚠ " : "").append(timeText)
+                    .append("   ").append(vids.length == 1
+                            ? MediaName.sourceLabel(vids[0].getName()) : vids.length + "路")
                     .append("  ").append(mb).append("MB");
             if (evCount > 0) {
                 sb.append("   ").append(evCount).append("起 [");
@@ -540,7 +565,8 @@ static MainActivity sTickAct; // v3.12 P6：闭包所属代（换代重建，不
         }
         new android.app.AlertDialog.Builder(act)
                 .setTitle("删除会话")
-                .setMessage("删除 " + sd.getName() + "（约 " + mb + " MB）？\n不可恢复。")
+                .setMessage("删除 " + MediaName.displayTime(sd.getName())
+                        + "（约 " + mb + " MB）？\n不可恢复。")
                 .setPositiveButton("删除", (dlg, w) -> act.executor.execute(() -> {
                     try {
                         boolean viaEngine = deleteViaEngine(act, path);
@@ -585,7 +611,7 @@ static MainActivity sTickAct; // v3.12 P6：闭包所属代（换代重建，不
             totalMb += (Long) row[3];
             n++;
             if (names.length() < 120) {
-                names.append(sd.getName()).append(" ");
+                names.append(MediaName.displayTime(sd.getName())).append(" "); // v3.148 可读时间
             }
         }
         if (n == 0) {
@@ -642,7 +668,7 @@ static MainActivity sTickAct; // v3.12 P6：闭包所属代（换代重建，不
         llPlaySources.removeAllViews();
         for (java.io.File f : vids) {
             android.widget.Button b = new android.widget.Button(act);
-            b.setText(f.getName().replace(".mp4", ""));
+            b.setText(MediaName.sourceLabel(f.getName())); // v3.148：中文来源（前/后/左/右/行车记录/四向合成）
             b.setTextSize(11);
             android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(
                     android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -660,8 +686,9 @@ static MainActivity sTickAct; // v3.12 P6：闭包所属代（换代重建，不
         try {
             releasePlayer();
             playFile = f;
-            tvPlayTitle.setText(playSessionDir.getName() + " / " + f.getName()
-                    + "（事件 " + playEvents.size() + " 起）");
+            tvPlayTitle.setText(MediaName.displayTime(playSessionDir.getName())
+                    + " / " + MediaName.sourceLabel(f.getName())
+                    + "（事件 " + playEvents.size() + " 起）"); // v3.148
             buildEventRows(act);
             player = new MediaPlayer();
             player.setDataSource(f.getAbsolutePath());

@@ -34,9 +34,9 @@ public final class RuleUi {
 
     private static final String[] OPS = {"eq", "ne", "gt", "lt", "range"};
     private static final String[] OP_LABELS = {"等于", "不等于", "大于", "小于", "介于(区间)"};
-    // 条件不支持区间（闭区间触发已够表达常见需求，条件区间极少用）
-    private static final String[] COND_OPS = {"eq", "ne", "gt", "lt"};
-    private static final String[] COND_OP_LABELS = {"等于", "不等于", "大于", "小于"};
+    // v3.148：条件补齐区间比较（与触发一致，引擎 match 已支持）
+    private static final String[] COND_OPS = {"eq", "ne", "gt", "lt", "range"};
+    private static final String[] COND_OP_LABELS = {"等于", "不等于", "大于", "小于", "介于(区间)"};
     // 单个延时动作上限（防呆：60s）
     private static final int MAX_DELAY_MS = 60000;
 
@@ -470,7 +470,8 @@ public final class RuleUi {
         ArrayList<PropCatalog.Entry> condEntries = new ArrayList<>();
         condEntries.add(null); // 占位=无条件
         for (PropCatalog.Entry e : all) {
-            if (!e.isAudio() && !e.isPlay() && !e.isKey()) { // 按键是瞬态事件，不能作条件
+            // v3.148：条件只能选真实车辆属性（排除音频/播放/按键/媒体/TTS/应用等 propId=0 伪条目）
+            if (e.domain == PropCatalog.DOMAIN_VEHICLE) {
                 condNames.add(e.label + " [" + e.hex() + "]");
                 condEntries.add(e);
             }
@@ -568,6 +569,10 @@ public final class RuleUi {
                 cr.spOp.setSelection(opIndex(COND_OPS, c.op));
                 // v3.96 值引用变量回填 @名
                 cr.etVal.setText(c.ref != null ? c.ref : String.valueOf(c.value));
+                if ("range".equals(c.op)) { // v3.148 区间上界回填
+                    cr.etVal2.setText(String.valueOf(c.value2));
+                    cr.etVal2.setVisibility(android.view.View.VISIBLE);
+                }
             }
             // v3.94 动作序列回填（动态行，行数上限 32=引擎防呆）：
             //   延时挂到「当前空行」的槽前延时；没有空行就开新行（连续延时=多个仅延时行，
@@ -599,6 +604,10 @@ public final class RuleUi {
                     }
                     cr.spOp.setSelection(opIndex(COND_OPS, c.op));
                     cr.etVal.setText(c.ref != null ? c.ref : String.valueOf(c.value));
+                    if ("range".equals(c.op)) {
+                        cr.etVal2.setText(String.valueOf(c.value2));
+                        cr.etVal2.setVisibility(android.view.View.VISIBLE);
+                    }
                 }
                 if (btrunc) {
                     toast(act, "分支条件超过编辑器 " + MAX_EDIT_CONDS
@@ -851,6 +860,7 @@ public final class RuleUi {
         Spinner spCond;
         Spinner spOp;
         EditText etVal;
+        EditText etVal2; // v3.148：区间上界（op=range 时显示）
         Spinner spEnum;
         // 数据源（复制行时需要重建 adapter）
         ArrayList<String> condNames;
@@ -1191,6 +1201,18 @@ public final class RuleUi {
         etVal.setPadding(dp(c, 8), 0, dp(c, 8), 0);
         etVal.setLayoutParams(new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        EditText etVal2 = new EditText(c); // v3.148：区间上界
+        etVal2.setTextSize(13);
+        etVal2.setInputType(android.text.InputType.TYPE_CLASS_NUMBER
+                | android.text.InputType.TYPE_NUMBER_FLAG_SIGNED);
+        etVal2.setHint("上界");
+        etVal2.setBackgroundResource(R.drawable.shape_input);
+        etVal2.setPadding(dp(c, 8), 0, dp(c, 8), 0);
+        LinearLayout.LayoutParams lpVal2 = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        lpVal2.leftMargin = dp(c, 4);
+        etVal2.setLayoutParams(lpVal2);
+        etVal2.setVisibility(android.view.View.GONE);
         Spinner spEnum = new Spinner(c);
         spEnum.setBackgroundResource(R.drawable.shape_input);
         LinearLayout.LayoutParams lpEnum = new LinearLayout.LayoutParams(
@@ -1198,6 +1220,7 @@ public final class RuleUi {
         lpEnum.leftMargin = dp(c, 4);
         spEnum.setLayoutParams(lpEnum);
         bot.addView(etVal);
+        bot.addView(etVal2);
         bot.addView(spEnum);
 
         r.view = new LinearLayout(c);
@@ -1212,12 +1235,25 @@ public final class RuleUi {
         r.spCond = spCond;
         r.spOp = spOp;
         r.etVal = etVal;
+        r.etVal2 = etVal2;
         r.spEnum = spEnum;
         r.condNames = condNames;
         r.condEntries = condEntries;
 
         spCond.setAdapter(ad(act, condNames));
         spOp.setAdapter(ad(act, arr(COND_OP_LABELS)));
+        spOp.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(android.widget.AdapterView<?> p, android.view.View v2,
+                                       int pos, long id) {
+                etVal2.setVisibility(pos == COND_OPS.length - 1
+                        ? android.view.View.VISIBLE : android.view.View.GONE);
+            }
+
+            @Override
+            public void onNothingSelected(android.widget.AdapterView<?> p) {
+            }
+        });
         bindPropValueUi(spCond, condEntries, etVal, spEnum, label + "的值", act,
                 -1, null, null, null);
 
@@ -1273,6 +1309,11 @@ public final class RuleUi {
                         }
                         n.spOp.setSelection(r.spOp.getSelectedItemPosition());
                         n.etVal.setText(r.etVal.getText().toString());
+                        n.etVal2.setText(r.etVal2.getText().toString());
+                        if ("range".equals(COND_OPS[Math.max(0,
+                                r.spOp.getSelectedItemPosition())])) {
+                            n.etVal2.setVisibility(android.view.View.VISIBLE);
+                        }
                     }
                 })
                 .show();
@@ -1472,24 +1513,34 @@ public final class RuleUi {
                 }
                 PropCatalog.Entry ce = condEntries.get(ci);
                 String cv = cr.etVal.getText().toString().trim();
+                String cop = COND_OPS[Math.max(0, cr.spOp.getSelectedItemPosition())];
                 // v3.99 变量条目作为判断主体（lv=变量名，prop 忽略）；属性条目 prop 照旧
                 boolean varLhs = ce.name != null && ce.name.startsWith("var_")
                         && ce.audioSet != null;
+                int cv2 = 0;
+                if ("range".equals(cop)) { // v3.148 区间：上界必填整数
+                    Integer up = parseInt(cr.etVal2);
+                    if (up == null) {
+                        toast(act, prefix + (i + 1) + " 区间条件需要填写上界整数");
+                        return null;
+                    }
+                    cv2 = up;
+                }
                 conds.append("{\"label\":\"").append(esc(varLhs ? "变量:" + ce.audioSet : ce.label))
                         .append("\",\"prop\":").append(ce.propId)
                         .append(",\"area\":").append(ce.areaId) // v3.146：条件按区域读取
-                        .append(",\"op\":\"").append(COND_OPS[Math.max(0, cr.spOp.getSelectedItemPosition())])
-                        .append("\",\"value\":0,\"value2\":0");
+                        .append(",\"op\":\"").append(cop)
+                        .append("\",\"value\":0,\"value2\":").append(cv2);
                 if (cv.startsWith("@")) {
                     // v3.96 值引用变量：比较「左值 与 变量当前值」
                     conds.append(",\"ref\":\"").append(esc(cv)).append("\"}");
                 } else {
-                    conds.append(",\"value\":").append(Integer.parseInt(cv));
+                    conds.append(",\"value\":").append(Integer.parseInt(cv)).append('}');
                 }
-                if (varLhs) { // v3.99 左值变量（判断变量本身）
-                    conds.append(",\"lv\":\"").append(esc(ce.audioSet)).append('"');
+                if (varLhs) { // v3.99 左值变量（判断变量本身）：补 lv 字段
+                    conds.deleteCharAt(conds.length() - 1);
+                    conds.append(",\"lv\":\"").append(esc(ce.audioSet)).append("\"}");
                 }
-                conds.append('}');
             }
         }
         return conds.toString();

@@ -607,7 +607,7 @@ public final class SentryCore {
         }
         String s;
         if (AppCore.quadRec != null && AppCore.quadRec.isRecording()) {
-            s = "● 四向 录制中 ｜ quad.mp4"; // P9a-3
+            s = "● 四向 录制中"; // v3.148：文件名不再固定 quad.mp4
         } else if (rec > 0) {
             s = "● 后台录制中 " + rec + "/4";
         } else if (prev > 0) {

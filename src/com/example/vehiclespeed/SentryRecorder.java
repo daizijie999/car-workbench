@@ -92,11 +92,11 @@ public final class SentryRecorder {
     /** P6 开始/继续录制（异步）。目录与文件名由外层注入，本类不自设定时器 */
     public void startRecording(File dir, String tag, int bitMbps) {
         if (closed) {
-            reportRecError(new File(dir, tag), "实例已关闭");
+            reportRecError(new File(dir, dir == null ? "SENTRY" : MediaName.sentryFileName(dir.getName(), tag)), "实例已关闭");
             return;
         }
         if (recording) {
-            reportRecError(new File(dir, tag), "已在录制中");
+            reportRecError(new File(dir, dir == null ? "SENTRY" : MediaName.sentryFileName(dir.getName(), tag)), "已在录制中");
             return;
         }
         segDir = dir;
@@ -132,7 +132,7 @@ public final class SentryRecorder {
     /** P6.6 A 通道：在线切换（旧 session/旧 recorder 全程存活） */
     private void onlineSwitch() {
         try {
-            nextFile = new File(segDir, segTag + ".mp4");
+            nextFile = new File(segDir, MediaName.sentryFileName(segDir.getName(), segTag)); // v3.148
             nextSize = pickRecordSize();
             MediaRecorder mr = new MediaRecorder();
             mr.setVideoSource(MediaRecorder.VideoSource.SURFACE);
@@ -331,10 +331,10 @@ public final class SentryRecorder {
         });
     }
 
-    /** 起一段：<segDir>/<segTag>.mp4 → prepare → record-only session → start */
+    /** 起一段：<segDir>/<会话时间戳>_SENTRY_<方位>.mp4 → prepare → record-only session → start */
     private void openSegment() {
         try {
-            File out = new File(segDir, segTag + ".mp4");
+            File out = new File(segDir, MediaName.sentryFileName(segDir.getName(), segTag)); // v3.148
             recordFile = out;
             recordSize = pickRecordSize();
             MediaRecorder mr = new MediaRecorder();

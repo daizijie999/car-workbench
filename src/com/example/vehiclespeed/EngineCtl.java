@@ -76,31 +76,14 @@ public final class EngineCtl {
         if (!act.ensure() || act.tvEnergy == null) return;
         act.ui.post(() -> act.tvEnergy.setText("…"));
         act.executor.execute(() -> {
-            String r;
-            try {
-                r = act.bridge.getRawProp(559941213L, 0); // HZ_BMS8_STATEOFENERGY
-            } catch (Throwable t) {
-                act.ui.post(() -> {
-                    act.tvEnergy.setText("--");
-                    act.log("能量状态读取失败: " + t.getMessage());
-                });
-                return;
-            }
+            // v3.148：统一走 VehicleSignals（与行程电池容量同一属性与解析口径）
+            final double ev = VehicleSignals.readEnergyKwh(act.bridge);
             final String txt;
-            if (r == null || r.contains("\"error\"")) {
+            if (Double.isNaN(ev)) {
                 txt = "--";
-                act.log("能量状态读取失败: " + r);
+                act.log("能量状态读取失败: HZ_BMS8_STATEOFENERGY 无有效 float 值");
             } else {
-                String val = act.firstArrayVal(r, "floatValues");
-                String t = "--";
-                if (val != null) {
-                    try {
-                        t = String.format("%.1f kWh", Double.parseDouble(val));
-                    } catch (Exception ignore) {
-                        t = val;
-                    }
-                }
-                txt = t;
+                txt = VehicleSignals.formatEnergyKwh(ev);
             }
             // v3.31：读蓝牙钥匙电量（HZ_BEC_BLE_SMART_KEY_BATTERY_LEVEL，实测 floatValues 40.0=40%）
             // 独立显示在能量状态卡右上角小字，不再拼进车电能量文本

@@ -234,7 +234,8 @@ public final class TripPage {
         btnEnd.setVisibility(TripRecorder.isRunning() ? View.VISIBLE : View.GONE);
         String src = TripStore.capacitySource(actRef);
         String srcLabel = "manual".equals(src) ? "手动覆盖"
-                : ("vehicle".equals(src) ? "车机读取" : "内置默认");
+                : ("bms_energy".equals(src) ? "能量/SOC校准"
+                : ("info".equals(src) ? "车机 INFO" : "内置默认"));
         btnCap.setText(String.format(Locale.US,
                 "电池容量：%.1f kWh（%s）", TripStore.effectiveCapacityKwh(actRef), srcLabel));
     }
@@ -433,8 +434,8 @@ public final class TripPage {
         et.setPadding(p, p, p, p);
         AlertDialog.Builder b = new AlertDialog.Builder(act)
                 .setTitle("电池容量（kWh）")
-                .setMessage("优先使用车机读取的容量（INFO_EV_BATTERY_CAPACITY，按 Wh 解析，"
-                        + "并用剩余电量/SOC 交叉校验）；手动填写将覆盖车机值，"
+                .setMessage("优先级：手动填写 > 能量/SOC 校准（HZ_BMS8_STATEOFENERGY ÷ SOC%，连续采样取中位数中位稳定）"
+                        + " > 车机 INFO_EV_BATTERY_CAPACITY；手动填写将覆盖自动值，"
                         + "用于按 SOC 变化估算电耗（范围 10–150）。")
                 .setView(et)
                 .setPositiveButton("保存", (d, w) -> {
@@ -452,14 +453,62 @@ public final class TripPage {
                     }
                 })
                 .setNegativeButton("取消", null);
+        b.setNeutralButton("读数诊断", (d, w) -> showCapacityDiag(act));
         if (TripStore.hasManualCap(act)) {
-            b.setNeutralButton("跟随车机", (d, w) -> {
+            b.setNegativeButton("恢复自动", (d, w) -> {
                 TripRecorder.clearManualCapacity(act);
                 refreshControls();
                 toast(act, "已恢复自动容量");
             });
         }
         b.show();
+    }
+
+    /** v3.148：电池容量读数诊断：能量/SOC 推导、INFO 原值、当前采用来源一屏可见 */
+    private static void showCapacityDiag(final MainActivity act) {
+        String src = TripStore.capacitySource(act);
+        StringBuilder sb = new StringBuilder();
+        sb.append("当前采用：").append(String.format(Locale.US, "%.1f kWh（%s）",
+                TripStore.effectiveCapacityKwh(act), src)).append("\n");
+        sb.append("手动覆盖：").append(TripStore.hasManualCap(act)
+                ? String.format(Locale.US, "%.1f kWh", TripStore.capacityKwh(act)) : "未启用").append("\n\n");
+        String dj = TripStore.capacityDiag(act);
+        if (dj == null || dj.isEmpty()) {
+            sb.append("暂无校准采样：需连接车机并保持运行约 30 秒（每 5 个采样周期采一次，SOC 20%~95%）。");
+        } else {
+            try {
+                org.json.JSONObject o = new org.json.JSONObject(dj);
+                sb.append("能量状态 HZ_BMS8_STATEOFENERGY：")
+                        .append(fmtOrDash(o.optDouble("energy", Double.NaN))).append(" kWh\n");
+                sb.append("动力电池 SOC HZ_STATE_CHARGE：")
+                        .append(fmtOrDash(o.optDouble("soc", Double.NaN))).append(" %\n");
+                sb.append("能量/SOC 推算容量：")
+                        .append(fmtOrDash(o.optDouble("derived", Double.NaN))).append(" kWh\n");
+                double ir = o.optDouble("infoRaw", Double.NaN);
+                double ic = o.optDouble("infoCap", Double.NaN);
+                sb.append("INFO_EV_BATTERY_CAPACITY 原值：")
+                        .append(Double.isNaN(ir) ? "读不到" : fmtOrDash(ir)).append("\n");
+                sb.append("INFO 解析容量：")
+                        .append(Double.isNaN(ic) ? "无法判定" : fmtOrDash(ic) + " kWh").append("\n");
+                long wall = o.optLong("wall", 0);
+                if (wall > 0) {
+                    sb.append("最近采样：").append(new java.text.SimpleDateFormat(
+                            "yyyy-MM-dd HH:mm:ss", Locale.US).format(new java.util.Date(wall)));
+                }
+            } catch (Throwable t) {
+                sb.append("诊断数据解析失败");
+            }
+        }
+        new AlertDialog.Builder(act)
+                .setTitle("电池容量读数诊断")
+                .setMessage(sb.toString())
+                .setPositiveButton("关闭", null)
+                .show();
+    }
+
+    private static String fmtOrDash(double v) {
+        return (Double.isNaN(v) || Double.isInfinite(v)) ? "—"
+                : String.format(Locale.US, "%.1f", v);
     }
 
     private static void confirmDelete(final MainActivity act, final TripEngine.Trip t) {

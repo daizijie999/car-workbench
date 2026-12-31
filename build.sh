@@ -30,11 +30,27 @@ else
   VC=1
 fi
 echo "$VC" > "$VERSION_FILE"
-VNAME="3.147"
+VNAME="3.148"
 echo "versionCode=$VC versionName=$VNAME"
 
 rm -rf "$BUILD"
 mkdir -p "$BUILD/gen" "$BUILD/obj" "$BUILD/out"
+
+# v3.148：构建期能力开关（默认 HIDE_QUAD=1 隐藏四向菜单；调试可 HIDE_QUAD=0 bash build.sh）
+QUAD=${HIDE_QUAD:-1}
+if [ "$QUAD" = "0" ]; then QVAL=false; else QVAL=true; fi
+mkdir -p "$BUILD/gen/$PKG"
+cat > "$BUILD/gen/$PKG/BuildFlags.java" <<EOF
+package com.example.vehiclespeed;
+
+/** 自动生成，勿手改：由 build.sh 的 HIDE_QUAD 环境变量决定 */
+public final class BuildFlags {
+    public static final boolean HIDE_QUAD = $QVAL;
+    private BuildFlags() {
+    }
+}
+EOF
+echo "HIDE_QUAD=$QVAL"
 
 echo "[1/7] aapt2 compile 资源"
 "$BT/aapt2" compile --dir "$ROOT/res" -o "$BUILD/res.zip"

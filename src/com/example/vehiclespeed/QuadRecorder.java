@@ -99,7 +99,7 @@ public final class QuadRecorder {
     private File recordFile;
 
     private File segDir;          // 当前段目录（startRecording/rotateSegment 注入）
-    private String segTag = "quad";  // v3.27：可变（哨兵="quad" / 行车记录仪="dc"）
+    private String segTag = "QUAD";  // v3.148：模式标签（四向="QUAD" / 行车记录="DASH"），文件名=<目录时间戳>_<tag>.mp4
     private int recBitRate = 16_000_000; // 4×4Mbps：四格合一张图，码率按 4 倍起步
     // P9a-3：输出分辨率可设置；prepare 失败自动回落默认档
     private int outW = DEF_W;
@@ -193,7 +193,7 @@ public final class QuadRecorder {
     /** 开始录制（异步）：GL 线程起管线 → 四路开相机 → recorder 起录 */
     public void startRecording(File dir, String tag, int bitMbps, int[] outSize) {
         if (running) {
-            reportRecError(new File(dir, tag), "引擎已运行");
+            reportRecError(new File(dir, dir == null ? "QUAD" : MediaName.quadFileName(dir.getName(), tag)), "引擎已运行");
             return;
         }
         segDir = dir;
@@ -252,7 +252,7 @@ public final class QuadRecorder {
             return;
         }
         try {
-            File nf = new File(newDir, segTag + ".mp4");
+            File nf = new File(newDir, MediaName.quadFileName(newDir.getName(), segTag)); // v3.148 时间戳_模式.mp4
             MediaRecorder nmr = buildRecorder(nf, outW, outH);
             int[] attrs = {EGL14.EGL_NONE};
             EGLSurface ns = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig,
@@ -418,7 +418,7 @@ public final class QuadRecorder {
 
     /** 备好 recorder + 绑其输入 surface 为 GL 输出 + 起录（P9a-2 核心） */
     private void prepareRecorder() throws Exception {
-        recordFile = new File(segDir, segTag + ".mp4");
+        recordFile = new File(segDir, MediaName.quadFileName(segDir.getName(), segTag)); // v3.148
         try {
             recorder = buildRecorder(recordFile, outW, outH);
         } catch (Exception e) {

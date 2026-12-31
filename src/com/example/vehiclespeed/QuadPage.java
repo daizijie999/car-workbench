@@ -160,7 +160,7 @@ public final class QuadPage {
         AppCore.quadRec = new QuadRecorder(act, SentryPrefs.camIds(act),
                 makeQuadListener(act), AppCore::log,
                 (lane, ts, score) -> appendQuadEvent(act, lane, ts, score));
-        AppCore.quadRec.startRecording(AppCore.sessionDir, "quad", mbps,
+        AppCore.quadRec.startRecording(AppCore.sessionDir, "QUAD", mbps,
                 SentryPrefs.quadResSize(SentryPrefs.quadRes(act),
                         SentryPrefs.quadAspect(act) == 1)); // v3.26：档位×比例
         lastQuadMbps = mbps;

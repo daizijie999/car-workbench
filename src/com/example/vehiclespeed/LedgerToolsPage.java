@@ -104,6 +104,110 @@ public final class LedgerToolsPage {
                 + PropRecorderCore.MAX_LINES + " 行 / 512KB。白名单："
                 + PropRecorderCore.whitelistText(), 11f, R.color.text_quaternary, 6));
         llRoot.addView(c3);
+
+        // ---- v3.148 方案 C：系统诊断中心（连接/权限/能量容量/录制/工作流一屏诊断）----
+        LinearLayout c4 = card(act);
+        c4.addView(text(act, "系统诊断中心（v3.148）", 15f, R.color.text_primary));
+        LinearLayout r4 = row(act);
+        Button bDiag = button(act, "一键诊断");
+        bDiag.setOnClickListener(v -> showDiagCenter());
+        bDiag.setLayoutParams(cell(act, 0));
+        r4.addView(bDiag);
+        c4.addView(r4);
+        c4.addView(text(act, "只读采集：引擎/权限、能量与电池容量读数、录制状态、工作流规则数；支持复制文本。",
+                11f, R.color.text_quaternary, 6));
+        llRoot.addView(c4);
+    }
+
+    /** v3.148：系统诊断中心（只读快照，后台采集后主线程弹窗，可复制） */
+    private static void showDiagCenter() {
+        final MainActivity act = actRef;
+        if (act == null) {
+            return;
+        }
+        act.executor.execute(() -> {
+            StringBuilder sb = new StringBuilder();
+            IVehicleBridge b = AppCore.bridge;
+            sb.append("【连接与权限】\n");
+            sb.append("车辆引擎桥：").append(b != null ? "已连接" : "未连接").append('\n');
+            sb.append("悬浮窗权限：").append(android.provider.Settings.canDrawOverlays(act) ? "已授予" : "未授予").append('\n');
+            sb.append("相机权限：").append(act.checkSelfPermission("android.permission.CAMERA")
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED ? "已授予" : "未授予").append("\n\n");
+
+            sb.append("【能量与电池容量】\n");
+            if (b != null) {
+                double ev = VehicleSignals.readEnergyKwh(b);
+                double soc = VehicleSignals.readFloat(b, VehicleSignals.P_SOC);
+                double infoRaw = VehicleSignals.readFloat(b, VehicleSignals.INFO_EV_BATTERY_CAPACITY);
+                double infoLvl = VehicleSignals.readFloat(b, VehicleSignals.EV_BATTERY_LEVEL);
+                sb.append("剩余能量 HZ_BMS8_STATEOFENERGY：").append(VehicleSignals.formatEnergyKwh(ev)).append('\n');
+                sb.append("SOC HZ_STATE_CHARGE：").append(fmtOrDash(soc, "%")).append('\n');
+                double derived = (!Double.isNaN(soc) && !Double.isNaN(ev) && soc >= 20 && soc <= 95)
+                        ? ev / (soc / 100.0) : Double.NaN;
+                sb.append("能量/SOC 即时推算容量：").append(fmtOrDash(derived, " kWh")).append('\n');
+                sb.append("INFO_EV_BATTERY_CAPACITY 原值：").append(fmtOrDash(infoRaw, "")).append('\n');
+                sb.append("EV_BATTERY_LEVEL 原值：").append(fmtOrDash(infoLvl, "")).append('\n');
+            } else {
+                sb.append("引擎未连接，跳过属性读取\n");
+            }
+            sb.append("当前采用容量：").append(String.format(java.util.Locale.US, "%.1f kWh", TripStore.effectiveCapacityKwh(act)))
+                    .append("（来源 ").append(TripStore.capacitySource(act)).append("）\n\n");
+
+            sb.append("【录制状态】\n");
+            boolean dcRec = DashcamPage.dcActive && AppCore.quadRec != null && AppCore.quadRec.isRecording();
+            sb.append("行车记录仪：").append(dcRec ? "录制中" : (DashcamPage.dcActive ? "启动中/待机" : "待机")).append('\n');
+            sb.append("哨兵录制路数：").append(AppCore.countRecording()).append('\n');
+            boolean quadRec = AppCore.quadRec != null && AppCore.quadRec.isRecording();
+            sb.append("四向/记录仪引擎：").append(quadRec ? "录制中" : "未录制").append('\n');
+            sb.append("当前会话目录：").append(AppCore.sessionDir != null
+                    ? AppCore.sessionDir.getAbsolutePath() : "—").append('\n');
+            File base = AppCore.sessionDir != null ? AppCore.sessionDir.getParentFile() : null;
+            if (base != null && base.exists()) {
+                sb.append("会话目录可用空间：").append(RecFormat.size(base.getUsableSpace())).append('\n');
+            }
+            sb.append("\n【工作流】\n");
+            if (b != null) {
+                try {
+                    String rules = b.listRules();
+                    int n = 0;
+                    try {
+                        n = new org.json.JSONArray(rules).length();
+                    } catch (Throwable ignore) {
+                    }
+                    sb.append("规则数：").append(n).append('\n');
+                    String st = b.engineStatus();
+                    if (st != null) {
+                        sb.append("引擎状态：").append(st.length() > 220
+                                ? st.substring(0, 220) + "…" : st).append('\n');
+                    }
+                } catch (Throwable t) {
+                    sb.append("工作流状态读取失败：").append(t.getMessage()).append('\n');
+                }
+            }
+            final String text = sb.toString();
+            act.ui.post(() -> new AlertDialog.Builder(act)
+                    .setTitle("系统诊断中心")
+                    .setMessage(text)
+                    .setPositiveButton("复制", (d, w) -> {
+                        try {
+                            android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                                    act.getSystemService(Context.CLIPBOARD_SERVICE);
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("diag", text));
+                            toast(act, "诊断信息已复制");
+                        } catch (Throwable t) {
+                            toast(act, "复制失败: " + t.getMessage());
+                        }
+                    })
+                    .setNegativeButton("关闭", null)
+                    .show());
+        });
+    }
+
+    private static String fmtOrDash(double v, String suffix) {
+        if (Double.isNaN(v) || Double.isInfinite(v)) {
+            return "—";
+        }
+        return String.format(java.util.Locale.US, "%.1f", v) + suffix;
     }
 
     static void refresh() {

@@ -154,6 +154,13 @@ public final class PropCatalog {
                     false, "0=已系上,1=未系上,2=有错误,3=未配置"),
             new Entry("安全带状态·前排右侧", "HZ_BUCKLE_STATUS", 624952957L, 4,
                     false, "0=已系上,1=未系上,2=有错误,3=未配置"),
+            // v3.148：补齐后排安全带区域（证据：HZ_BUCKLE_STATUS area 1/4/16/32/64）
+            new Entry("安全带状态·后排左侧", "HZ_BUCKLE_STATUS", 624952957L, 16,
+                    false, "0=已系上,1=未系上,2=有错误,3=未配置"),
+            new Entry("安全带状态·后排中间", "HZ_BUCKLE_STATUS", 624952957L, 32,
+                    false, "0=已系上,1=未系上,2=有错误,3=未配置"),
+            new Entry("安全带状态·后排右侧", "HZ_BUCKLE_STATUS", 624952957L, 64,
+                    false, "0=已系上,1=未系上,2=有错误,3=未配置"),
             // v1.73 追加（来源：用户提供「部分属性.txt」第二批，剔除已入库 4 条）
             new Entry("MCU电源状态", "HZ_POWER_MCU_MODE", 557846324L, 0,
                     false, "0=关机,1=后台启动,2=1小时模式,3=弱电/受限,4=TOD模式,5=正常运行,6=待机,7=预睡眠,8=FOTA,9=SOC断电,10=SOC休眠"),

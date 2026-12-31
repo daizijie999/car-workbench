@@ -8,12 +8,12 @@
 ```bash
 cd test
 javac -nowarn -d out \
-  ../src/com/example/vehiclespeed/{TripEngine,EnergyGuard,PavasValue,LedgerExporter,TripStats,ChargeCycleLedger,ConfigSnapshot,EventTimeline,PropRecorderCore,EdgeFilter,StorageLimitPolicy,RecoveryPolicy,WallpaperUpload,RecFormat}.java \
+  ../src/com/example/vehiclespeed/{TripEngine,EnergyGuard,PavasValue,LedgerExporter,TripStats,ChargeCycleLedger,ConfigSnapshot,EventTimeline,PropRecorderCore,EdgeFilter,StorageLimitPolicy,RecoveryPolicy,WallpaperUpload,RecFormat,MediaName,CapacityEstimator,PropCatalog}.java \
   com/example/vehiclespeed/Test*.java
 for t in TestTripEngine TestEnergyGuard TestPavasValue TestLedgerExporter \
          TestTripStats TestChargeCycleLedger TestConfigSnapshot TestEventTimeline \
          TestPropRecorderCore TestEdgeFilter TestStorageLimitPolicy TestRecoveryPolicy \
-         TestWallpaperUpload TestRecFormat; do
+         TestWallpaperUpload TestRecFormat TestMediaName TestCapacityEstimator TestPropCatalog; do
   java -cp out com.example.vehiclespeed.$t
 done
 ```
@@ -38,6 +38,9 @@ done
 | `TestRecoveryPolicy` | v3.144 录制失败自愈冷却、递增退避、连续失败上限与清零 | 9 |
 | `TestWallpaperUpload` | v3.145 互传壁纸：文件名净化剥路径、图片扩展名口径、重名 (1)(2) 递增、空洞补位、大小写不敏感、目录自动 mkdirs | 49 |
 | `TestRecFormat` | v3.147 悬浮窗状态卡：时长 HH:MM:SS、已录制秒数取整、B/KB/MB/GB 大小格式化、本轮会话目录字节统计 | 27 |
+| `TestMediaName` | v3.148 录制命名：时间戳_类型/方位.mp4 生成、旧命名兼容、回放中文来源标签、来源排序优先级 | 36 |
+| `TestCapacityEstimator` | v3.148 电池容量能量/SOC 自校准：采样区间门槛、5 样本+30s 稳定、中位数抗抖、离群 15% 拒绝、重置 | 32 |
+| `TestPropCatalog` | v3.148 属性目录：标签/车控 prop+area 唯一、安全带 5 区域补齐、伪条目域计数 | 10 |
 
 > 注意：`TripStore`/`TripRecorder`/`TripPage`/`EnergyStore`/`EnergyMonitor`/`EnergyPage`/
 > `InsightsPage`/`LedgerToolsPage`/`PropCapture`/`LedgerExport`/`ConfigSnapshotStore`/
