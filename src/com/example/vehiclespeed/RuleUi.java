@@ -483,7 +483,8 @@ public final class RuleUi {
                 java.util.Arrays.asList(condRows, bCondRows)));
 
         spTrigCat.setAdapter(ad(act, arr(new String[]{
-                PropCatalog.G_VEH, PropCatalog.G_ENERGY, PropCatalog.G_KEY, "手动触发"})));
+                PropCatalog.G_VEH, PropCatalog.G_ENERGY, PropCatalog.G_KEY, "手动触发",
+                PropCatalog.G_CLIMATE})));
         spTrigOp.setAdapter(ad(act, arr(OP_LABELS)));
 
         // 触发类别切换：重建触发条目列表；手动触发 -> 隐藏属性行、显示钉选开关
@@ -544,6 +545,8 @@ public final class RuleUi {
                         catPos = 2; // v1.43 按键
                     } else if (PropCatalog.G_ENERGY.equals(PropCatalog.groupOf(te))) {
                         catPos = 1;
+                    } else if (PropCatalog.G_CLIMATE.equals(PropCatalog.groupOf(te))) {
+                        catPos = 4; // v3.152 空调与座椅
                     }
                 }
                 spTrigCat.setSelection(catPos);
@@ -982,7 +985,7 @@ public final class RuleUi {
         spCat.setAdapter(ad(act, arr(new String[]{
                 "（无）", PropCatalog.G_VEH, PropCatalog.G_ENERGY,
                 PropCatalog.G_AUDIO, PropCatalog.G_MEDIA, "开关取反", "变量", "打开应用",
-                "关闭应用"})));
+                "关闭应用", PropCatalog.G_CLIMATE})));
         applyActCat(act, spCat.getSelectedItemPosition(), r.lastCat, r.entries, r.spAct);
         spCat.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
             @Override
@@ -1712,7 +1715,8 @@ public final class RuleUi {
             names.add("（手动触发：从快捷任务卡执行）");
         } else {
             String want = pos == 1 ? PropCatalog.G_ENERGY
-                    : pos == 2 ? PropCatalog.G_KEY : PropCatalog.G_VEH;
+                    : pos == 2 ? PropCatalog.G_KEY
+                    : pos == 4 ? PropCatalog.G_CLIMATE : PropCatalog.G_VEH; // v3.152 +空调与座椅
             for (PropCatalog.Entry e : PropCatalog.all()) {
                 if (!e.isAudio() && !e.isPlay() && want.equals(PropCatalog.groupOf(e))) {
                     trigEntries.add(e);
@@ -1772,7 +1776,8 @@ public final class RuleUi {
         } else {
             String want = pos == 1 ? PropCatalog.G_VEH
                     : pos == 2 ? PropCatalog.G_ENERGY
-                    : pos == 3 ? PropCatalog.G_AUDIO : PropCatalog.G_MEDIA;
+                    : pos == 3 ? PropCatalog.G_AUDIO
+                    : pos == 9 ? PropCatalog.G_CLIMATE : PropCatalog.G_MEDIA; // v3.152 +空调与座椅
             for (PropCatalog.Entry e : PropCatalog.all()) {
                 if (want.equals(PropCatalog.groupOf(e))) {
                     entries.add(e);
@@ -1908,8 +1913,13 @@ public final class RuleUi {
             return null;
         }
         PropCatalog.Entry ae = findEntryByVehicle(all, a.propId, a.area);
-        catPosOut[0] = (ae != null && PropCatalog.G_ENERGY.equals(PropCatalog.groupOf(ae)))
-                ? 2 : 1;
+        if (ae != null) {
+            String grp = PropCatalog.groupOf(ae);
+            catPosOut[0] = PropCatalog.G_ENERGY.equals(grp) ? 2
+                    : PropCatalog.G_CLIMATE.equals(grp) ? 9 : 1; // v3.152 空调与座椅
+        } else {
+            catPosOut[0] = 1;
+        }
         return ae;
     }
 
@@ -2047,6 +2057,9 @@ public final class RuleUi {
                 btnBrowses[slot].setVisibility(android.view.View.GONE);
             }
             String hint = (e == null) ? null : PropCatalog.enumHint(e);
+            if (hint == null && e != null && e.isFloat && !e.isAudio() && e.propId != 0) {
+                hint = "浮点属性按整数填（如 22）"; // v3.152：引擎按四舍五入整数比较/写入
+            }
             etVal.setHint(hint != null ? defHint + "（" + hint + "）" : defHint);
             fillEnumSpinner(spEnum, e, etVal, act);
         }
@@ -2317,9 +2330,8 @@ public final class RuleUi {
         if (RuleEngine.Action.T_STOP.equals(a.type)) { // v3.64 停止播放
             return "停止播放";
         }
-        if (RuleEngine.Action.T_MEDIA.equals(a.type)) { // v3.68 媒体控制
-            return "next".equals(a.method) ? "媒体:下一曲"
-                    : "prev".equals(a.method) ? "媒体:上一曲" : "媒体:播放/暂停";
+        if (RuleEngine.Action.T_MEDIA.equals(a.type)) { // v3.68 媒体控制（v3.152 支持音量/静音文案）
+            return "媒体:" + RuleEngine.mediaMethodName(a.method);
         }
         if (RuleEngine.Action.T_APP.equals(a.type)) { // v3.106 打开应用
             return "打开应用:" + (a.method == null ? "?" : a.method);

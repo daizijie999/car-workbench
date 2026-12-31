@@ -30,6 +30,8 @@ public final class PropCatalog {
     public static final String G_AUDIO = "音频";
     public static final String G_MEDIA = "媒体";
     public static final String G_KEY = "按键";
+    /** v3.152 空调与座椅域（温控/风量/座椅加热通风/车内 PM2.5） */
+    public static final String G_CLIMATE = "空调与座椅";
 
     public static final class Entry {
         public final String label;     // 显示名（多区域已拼入区域名）
@@ -121,9 +123,9 @@ public final class PropCatalog {
             new Entry("能量状态", "HZ_BMS8_STATEOFENERGY", 559941213L, 0,
                     true, null),
             // 车门状态：多区域属性展开（1=前排左 4=前排右 16=后排左 64=后排右）
-            new Entry("车门状态·前排左侧", "HZ_DDCU1_DOORAJAR", 641729875L, 1,
+            new Entry("车门状态·主驾(前排左)", "HZ_DDCU1_DOORAJAR", 641729875L, 1,
                     false, "0=关闭,1=二次开门,2=打开,3=未知"),
-            new Entry("车门状态·前排右侧", "HZ_DDCU1_DOORAJAR", 641729875L, 4,
+            new Entry("车门状态·副驾(前排右)", "HZ_DDCU1_DOORAJAR", 641729875L, 4,
                     false, "0=关闭,1=二次开门,2=打开,3=未知"),
             new Entry("车门状态·后排左侧", "HZ_DDCU1_DOORAJAR", 641729875L, 16,
                     false, "0=关闭,1=二次开门,2=打开,3=未知"),
@@ -139,9 +141,9 @@ public final class PropCatalog {
             new Entry("车门控制命令", "HZ_BDCS2_DOORLOCKCMD", 557843862L, 0,
                     false, "0=不动作,1=整车解锁,2=整车上锁,3=主驾门解锁"),
             // 乘客有人判断：多区域（1=前排左侧(仅S) 4=前排右侧 16=后排左 32=后排中 64=后排右）
-            new Entry("乘客有人判断·前排左侧(仅S)", "HZ_SET_PASSENGER_STATUS", 624952899L, 1,
+            new Entry("乘客有人判断·主驾(前排左,仅S)", "HZ_SET_PASSENGER_STATUS", 624952899L, 1,
                     false, "0=已占座,1=未占座"),
-            new Entry("乘客有人判断·前排右侧", "HZ_SET_PASSENGER_STATUS", 624952899L, 4,
+            new Entry("乘客有人判断·副驾(前排右)", "HZ_SET_PASSENGER_STATUS", 624952899L, 4,
                     false, "0=已占座,1=未占座"),
             new Entry("乘客有人判断·后排左侧", "HZ_SET_PASSENGER_STATUS", 624952899L, 16,
                     false, "0=已占座,1=未占座"),
@@ -150,9 +152,9 @@ public final class PropCatalog {
             new Entry("乘客有人判断·后排右侧", "HZ_SET_PASSENGER_STATUS", 624952899L, 64,
                     false, "0=已占座,1=未占座"),
             // 安全带状态：多区域（1=前排左侧 4=前排右侧）
-            new Entry("安全带状态·前排左侧", "HZ_BUCKLE_STATUS", 624952957L, 1,
+            new Entry("安全带状态·主驾(前排左)", "HZ_BUCKLE_STATUS", 624952957L, 1,
                     false, "0=已系上,1=未系上,2=有错误,3=未配置"),
-            new Entry("安全带状态·前排右侧", "HZ_BUCKLE_STATUS", 624952957L, 4,
+            new Entry("安全带状态·副驾(前排右)", "HZ_BUCKLE_STATUS", 624952957L, 4,
                     false, "0=已系上,1=未系上,2=有错误,3=未配置"),
             // v3.148：补齐后排安全带区域（证据：HZ_BUCKLE_STATUS area 1/4/16/32/64）
             new Entry("安全带状态·后排左侧", "HZ_BUCKLE_STATUS", 624952957L, 16,
@@ -168,13 +170,13 @@ public final class PropCatalog {
                     false, "0=下电,1=上电(工厂),2=上电(5分钟),3=上电(120分钟),4=上电(宠物照看),5=上电(OTA),6=上电(远程控制),7=启动,8=RUNNING,9=上电(Guard哪吒卫士),10=上电(Biological),11=NOT_POWER_OFF,255=无效值"),
             new Entry("驻车温度保持(锁车不下电)", "HZ_CAR_TEMP_HOLD_MODE_SET", 557846458L, 0,
                     false, "0=关闭,1=开启"),
-            new Entry("空调电源开关", "HZ_HVAC_POWER_ON", 557843739L, 0,
+            new Entry("空调开关(电源)", "HZ_HVAC_POWER_ON", 557843739L, 0,
                     false, "0=OFF,1=ON"),
             new Entry("抬头显示开关", "HZ_HUD_ON", 557846308L, 0,
                     false, "0=OFF,1=ON"),
             new Entry("仪表亮度手动调节", "HZ_ICU_BACKLIGHT_LEVEL", 557846366L, 0,
                     false, "0=无动作,1=1档,2=2档,3=3档,4=4档,5=5档,6=6档,7=7档,8=8档,9=9档,10=10档"),
-            new Entry("副屏亮度开关", "HZ_VICESCREEN_BACKLIGHT_ON", 557846330L, 0,
+            new Entry("副屏开关(副驾屏)", "HZ_VICESCREEN_BACKLIGHT_ON", 557846330L, 0,
                     false, "0=OFF,1=ON"),
             new Entry("主屏背光开关", "HZ_MAINSCREEN_BACKLIGHT_ON", 557846329L, 0,
                     false, "0=OFF,1=ON"),
@@ -197,6 +199,54 @@ public final class PropCatalog {
             new Entry("车速状态", "HZ_SPEED_STATUS", 559941197L, 0,
                     true, null),
             new Entry("动力电池SOC", "HZ_STATE_CHARGE", 559941152L, 0,
+                    true, null),
+            // ---- v3.152 补全（证据见 docs/vhal-property-evidence.md 与 docs/workflow-attributes-guide.md）----
+            // 转向灯状态：与 BlindPage 同源属性（0=关 1=左 2=右 3=双跳）
+            new Entry("转向灯状态", "HZ_TURN_LIGHT", 557844605L, 0,
+                    false, "0=关,1=左,2=右,3=双跳"),
+            // 车速第二后备（uni-launcher-neta：HZ_ICU_SPEED 0x21600693，float km/h）
+            new Entry("车速(后备)", "HZ_ICU_SPEED", 559941267L, 0,
+                    true, null),
+            // ---- 空调（NetaCarWriter 真机写入实现：0x21400515~1c，0/1 枚举；温度 float，area1=主驾/4=副驾）----
+            new Entry("空调 A/C 开关", "HZ_HVAC_AC_ON", 557843735L, 0,
+                    false, "0=OFF,1=ON"),
+            new Entry("空调 AUTO 开关", "HZ_HVAC_AUTO_ON", 557843733L, 0,
+                    false, "0=OFF,1=ON"),
+            new Entry("空调内循环", "HZ_HVAC_CYCLE_ON", 557843738L, 0,
+                    false, "0=外循环,1=内循环"),
+            new Entry("空调双区同步", "HZ_HVAC_DUAL_ON", 557843734L, 0,
+                    false, "0=OFF,1=ON"),
+            new Entry("空调风量", "HZ_HVAC_BLOWER_SET", 557843740L, 0,
+                    false, "0=关,1=1档,2=2档,3=3档,4=4档,5=5档,6=6档,7=7档"),
+            new Entry("空调温度·主驾(℃)", "HZ_HVAC_TEMP_SET", 627049759L, 1,
+                    true, null),
+            new Entry("空调温度·副驾(℃)", "HZ_HVAC_TEMP_SET", 627049759L, 4,
+                    true, null),
+            // 座椅加热/通风：NetaCarWriter 0x25400567/0x25400566，area 1=主驾 4=副驾，值域 0~3
+            new Entry("座椅加热·主驾", "HZ_SEAT_HEAT_SET", 624952679L, 1,
+                    false, "0=关,1=1档,2=2档,3=3档"),
+            new Entry("座椅加热·副驾", "HZ_SEAT_HEAT_SET", 624952679L, 4,
+                    false, "0=关,1=1档,2=2档,3=3档"),
+            new Entry("座椅通风·主驾", "HZ_SEAT_VENT_SET", 624952678L, 1,
+                    false, "0=关,1=1档,2=2档,3=3档"),
+            new Entry("座椅通风·副驾", "HZ_SEAT_VENT_SET", 624952678L, 4,
+                    false, "0=关,1=1档,2=2档,3=3档"),
+            new Entry("车内PM2.5(µg/m³)", "HZ_HVAC_PM25_STATUS", 557843966L, 0,
+                    true, null),
+            // ---- 续航/里程/充电/燃油（uni-launcher-neta NetaCarReader 真机读取实现）----
+            new Entry("剩余续航(km)", "HZ_RESIDUAL_ODOMETER", 557844019L, 0,
+                    true, null),
+            new Entry("总里程(km)", "HZ_ICU_ODOMETER", 559941208L, 0,
+                    true, null),
+            new Entry("总里程2(km)", "HZ_PREM_MILEAGE_TOTLE", 559941223L, 0,
+                    true, null),
+            new Entry("距保养(km)", "HZ_VEHICLE_REMAIN_KM", 557844144L, 0,
+                    false, null),
+            new Entry("充电状态", "HZ_CHARGE_STATE", 557843992L, 0,
+                    false, "1=充电中,2=已充满,3=未充电"),
+            new Entry("燃油量(原值)", "HZ_FUEL_LEVEL", 559941122L, 0,
+                    true, null),
+            new Entry("本次油耗(原值)", "HZ_FUEL_CONSUMPTION_THIS", 559941221L, 0,
                     true, null),
             // ---- 音频域（IHzAudioControl DSP HAL，set/get 方法名来自 car_service 反编译实测 code 表）----
             new Entry("[音]行人提示音源 PersonalAVAS", "PERSONAL_AVAS", 0L, 0,
@@ -231,6 +281,16 @@ public final class PropCatalog {
             new Entry("[媒]播放/暂停", "MEDIA_PLAYPAUSE", 0L, 0,
                     false, null,
                     DOMAIN_MEDIA, "playpause", null),
+            // v3.152：系统媒体/音量键（引擎 input keyevent 派发）
+            new Entry("[媒]音量+", "MEDIA_VOLUP", 0L, 0,
+                    false, null,
+                    DOMAIN_MEDIA, "volup", null),
+            new Entry("[媒]音量-", "MEDIA_VOLDOWN", 0L, 0,
+                    false, null,
+                    DOMAIN_MEDIA, "voldown", null),
+            new Entry("[媒]静音", "MEDIA_MUTE", 0L, 0,
+                    false, null,
+                    DOMAIN_MEDIA, "mute", null),
             // ---- TTS 域（v1.47：车机语音播报，App 绑定思必驰语音服务执行）----
             // 值框填播报文本；优先级走快选（0=P0 最高 ~ 3=P3，对应 PrioritySpeakInfo.PRIORITY_V2_*）
             new Entry("[语]TTS语音播报", "VOICE_TTS", 0L, 0,
@@ -259,10 +319,21 @@ public final class PropCatalog {
         if (e.isAudio()) {
             return G_AUDIO;
         }
+        // v3.152：空调/座椅/车内 PM2.5 独立分类（便于工作流按类别选择）
+        if (e.name != null && (e.name.startsWith("HZ_HVAC_") || e.name.startsWith("HZ_SEAT_"))) {
+            return G_CLIMATE;
+        }
         if ("HZ_ENERGY_ELC".equals(e.name)
                 || "HZ_BMS8_STATEOFENERGY".equals(e.name)
                 || "HZ_STATE_CHARGE".equals(e.name)
-                || "HZ_BEC_BLE_SMART_KEY_BATTERY_LEVEL".equals(e.name)) {
+                || "HZ_BEC_BLE_SMART_KEY_BATTERY_LEVEL".equals(e.name)
+                || "HZ_RESIDUAL_ODOMETER".equals(e.name)
+                || "HZ_ICU_ODOMETER".equals(e.name)
+                || "HZ_PREM_MILEAGE_TOTLE".equals(e.name)
+                || "HZ_VEHICLE_REMAIN_KM".equals(e.name)
+                || "HZ_CHARGE_STATE".equals(e.name)
+                || "HZ_FUEL_LEVEL".equals(e.name)
+                || "HZ_FUEL_CONSUMPTION_THIS".equals(e.name)) {
             return G_ENERGY;
         }
         return G_VEH;

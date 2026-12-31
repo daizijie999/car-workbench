@@ -429,6 +429,13 @@ public class RuleEngine {
             new ToggleTarget("fog", "后雾灯 开/关", "vehicle", 557843759L, 0, null, 1, 0),
             new ToggleTarget("wless", "无线充电 开/关", "vehicle", 557846273L, 0, null, 1, 0),
             new ToggleTarget("limiter", "限速 解除/恢复", "limiter", 0, 0, null, 0, 0),
+            // v3.152：常见车控开关取反（副屏/HUD/氛围灯/空调/AC/内循环）
+            new ToggleTarget("vice", "副驾屏 开/关", "vehicle", 557846330L, 0, null, 1, 0),
+            new ToggleTarget("hud", "抬头显示 开/关", "vehicle", 557846308L, 0, null, 1, 0),
+            new ToggleTarget("alh", "氛围灯 开/关", "vehicle", 557843769L, 0, null, 1, 0),
+            new ToggleTarget("hvac", "空调 开/关", "vehicle", 557843739L, 0, null, 1, 0),
+            new ToggleTarget("ac", "空调 A/C 开/关", "vehicle", 557843735L, 0, null, 1, 0),
+            new ToggleTarget("cycle", "空调内循环 开/关", "vehicle", 557843738L, 0, null, 1, 0),
     };
 
     public static ToggleTarget findToggle(String id) {
@@ -1028,9 +1035,13 @@ public class RuleEngine {
             } else {
                 String valStr = firstArrVal(json, "int32");
                 if (valStr == null) {
+                    // v3.152：浮点属性事件（SOC/车速/温度/PM2.5 等）走 float 数组，四舍五入为整数参与比较
+                    valStr = firstArrVal(json, "float");
+                }
+                if (valStr == null) {
                     return;
                 }
-                val = (int) Double.parseDouble(valStr);
+                val = (int) Math.round(Double.parseDouble(valStr));
             }
 
             synchronized (this) {
@@ -1334,11 +1345,17 @@ public class RuleEngine {
                     notifySink.accept("{\"t\":\"qk\",\"stopplay\":true}");
                     res = "{\"ok\":true,\"stopped\":true}";
                 } else if (Action.T_MEDIA.equals(a.type)) {
-                    // 方向盘按键已经由原车输入链路处理。旧版在这里再派发一次，
-                    // 会让原车媒体软件收到两次下一曲/暂停事件。
+                    // v3.152：恢复真实派发——root 引擎 input keyevent 发送标准媒体/音量键。
+                    // （v3.68 曾因"方向盘按键由原车链路处理"改为空操作，导致所有
+                    //  「播放/暂停/下一曲/上一曲」动作在规则里选了也不生效；现补回）
+                    String merr = execMediaKey(a.method);
+                    if (merr != null) {
+                        throw new RuntimeException("媒体按键发送失败: " + merr);
+                    }
                     res = "{\"ok\":true,\"media\":\"" + a.method
-                            + "\",\"via\":\"oem\"}";
-                    record(prefix + " 步" + step + " 媒体动作跳过额外派发，保留原车处理");
+                            + "\",\"via\":\"keyevent\"}";
+                    record(prefix + " ✓ 步" + step + " 媒体按键 " + mediaMethodName(a.method));
+                    return true;
                 } else if (Action.T_APP.equals(a.type)) {
                     // v3.106 打开应用：root 引擎 monkey LAUNCHER 直启（悬浮球常用应用
                     // v3.06 同款）——与桌面点击同语义正确复用任务，绕过后台启动限制。
@@ -1424,7 +1441,11 @@ public class RuleEngine {
                     int wv = a.ref != null && a.ref.length() > 1
                             ? VarStore.get(a.ref) : a.value; // v3.96 值引用变量
                     markSelfWrite(a.propId, a.area, wv);
-                    res = hal.writeProp(a.propId, a.area, "{\"int32\":[" + wv + "]}");
+                    // v3.152：浮点属性（空调温度等）按 float 数组写入，其余维持 int32
+                    String valuesJson = isFloatProp(a.propId)
+                            ? "{\"float\":[" + wv + "]}"
+                            : "{\"int32\":[" + wv + "]}";
+                    res = hal.writeProp(a.propId, a.area, valuesJson);
                 }
                 record(prefix + " ✓ 步" + step + " -> " + res);
                 return true;
@@ -1610,15 +1631,29 @@ public class RuleEngine {
         return readIntProp(propId, 0);
     }
 
-    /** v3.146：按区域读取属性（多区域属性如安全带左右各读各的 area） */
+    /** v3.146：按区域读取属性（多区域属性如安全带左右各读各的 area）
+     *  v3.152：浮点属性（SOC/温度/PM2.5 等）无 int32Values 时回落 floatValues 并四舍五入 */
     private int readIntProp(long propId, int area) throws Exception {
         String raw = hal.getRawProp(propId, area);
         String v = firstArrVal(raw == null ? "" : raw, "int32Values");
         if (v == null) {
-            throw new RuntimeException("属性无 int32 值: 0x" + Long.toHexString(propId)
+            v = firstArrVal(raw == null ? "" : raw, "floatValues");
+        }
+        if (v == null) {
+            throw new RuntimeException("属性无 int32/float 值: 0x" + Long.toHexString(propId)
                     + " area=" + area);
         }
-        return (int) Double.parseDouble(v);
+        return (int) Math.round(Double.parseDouble(v));
+    }
+
+    /** v3.152：属性是否为浮点（按 PropCatalog 判定；未知属性按整型处理） */
+    private static boolean isFloatProp(long propId) {
+        for (PropCatalog.Entry e : PropCatalog.all()) {
+            if (e.propId == propId && e.domain == PropCatalog.DOMAIN_VEHICLE && e.isFloat) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // ---------------- 订阅管理：启用规则触发属性并集 ----------------
@@ -2001,6 +2036,90 @@ public class RuleEngine {
         return json.substring(open, close + 1);
     }
 
+    /** v3.152：媒体/音量动作方法 -> Android keycode（未知返回 -1） */
+    static int mediaKeycode(String method) {
+        if (method == null) {
+            return -1;
+        }
+        switch (method) {
+            case "next":
+            case "snext":
+                return 87;  // KEYCODE_MEDIA_NEXT
+            case "prev":
+            case "sprev":
+                return 88;  // KEYCODE_MEDIA_PREVIOUS
+            case "playpause":
+            case "spause":
+            case "pause":
+            case "play":
+                return 85;  // KEYCODE_MEDIA_PLAY_PAUSE
+            case "volup":
+                return 24;  // KEYCODE_VOLUME_UP
+            case "voldown":
+                return 25;  // KEYCODE_VOLUME_DOWN
+            case "mute":
+                return 164; // KEYCODE_VOLUME_MUTE
+            default:
+                return -1;
+        }
+    }
+
+    static String mediaMethodName(String method) {
+        if (method == null) {
+            return "?";
+        }
+        switch (method) {
+            case "next":
+            case "snext":
+                return "下一曲";
+            case "prev":
+            case "sprev":
+                return "上一曲";
+            case "playpause":
+            case "spause":
+            case "pause":
+            case "play":
+                return "播放/暂停";
+            case "volup":
+                return "音量+";
+            case "voldown":
+                return "音量-";
+            case "mute":
+                return "静音";
+            default:
+                return method;
+        }
+    }
+
+    /** v3.152：root 引擎派发标准媒体/音量键（input keyevent），返回 null=成功 */
+    private static String execMediaKey(String method) {
+        int code = mediaKeycode(method);
+        if (code <= 0) {
+            return "不支持的媒体方法: " + method;
+        }
+        try {
+            Process p;
+            try {
+                p = Runtime.getRuntime().exec(new String[]{
+                        "/system/bin/input", "keyevent", String.valueOf(code)});
+            } catch (Throwable e1) {
+                p = Runtime.getRuntime().exec(new String[]{
+                        "input", "keyevent", String.valueOf(code)});
+            }
+            boolean done = p.waitFor(4, java.util.concurrent.TimeUnit.SECONDS);
+            if (!done) {
+                p.destroy();
+                return "input keyevent 超时";
+            }
+            if (p.exitValue() != 0) {
+                return "input keyevent exit=" + p.exitValue();
+            }
+            return null;
+        } catch (Throwable t) {
+            return String.valueOf(t.getMessage());
+        }
+    }
+
     /**
      * v3.106 root 直启应用（monkey LAUNCHER 式，悬浮球常用应用 v3.06 同款）。
      * 返回 null=已发出启动；非 null=错误描述（8 秒超时防挂死）。
@@ -2115,7 +2234,9 @@ public class RuleEngine {
                         || "playpause".equals(m) || "pause".equals(m)
                         || "play".equals(m)
                         || "snext".equals(m) || "sprev".equals(m)
-                        || "spause".equals(m))) {
+                        || "spause".equals(m)
+                        || "volup".equals(m) || "voldown".equals(m)
+                        || "mute".equals(m))) { // v3.152 音量/静音
                     actions.add(Action.media(m));
                 }
                 continue;
