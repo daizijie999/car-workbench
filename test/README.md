@@ -8,12 +8,12 @@
 ```bash
 cd test
 javac -nowarn -d out \
-  ../src/com/example/vehiclespeed/{TripEngine,EnergyGuard,PavasValue,LedgerExporter,TripStats,ChargeCycleLedger,ConfigSnapshot,EventTimeline,PropRecorderCore,EdgeFilter,StorageLimitPolicy,RecoveryPolicy,WallpaperUpload,RecFormat,MediaName,CapacityEstimator,PropCatalog,RecordFileGuard}.java \
+  ../src/com/example/vehiclespeed/{TripEngine,EnergyGuard,PavasValue,LedgerExporter,TripStats,ChargeCycleLedger,ConfigSnapshot,EventTimeline,PropRecorderCore,EdgeFilter,StorageLimitPolicy,RecoveryPolicy,WallpaperUpload,RecFormat,MediaName,CapacityEstimator,PropCatalog,RecordFileGuard,RecordGapLog,StorageProbe}.java \
   com/example/vehiclespeed/Test*.java
 for t in TestTripEngine TestEnergyGuard TestPavasValue TestLedgerExporter \
          TestTripStats TestChargeCycleLedger TestConfigSnapshot TestEventTimeline \
          TestPropRecorderCore TestEdgeFilter TestStorageLimitPolicy TestRecoveryPolicy \
-         TestWallpaperUpload TestRecFormat TestMediaName TestCapacityEstimator TestPropCatalog TestRecordFileGuard; do
+         TestWallpaperUpload TestRecFormat TestMediaName TestCapacityEstimator TestPropCatalog TestRecordFileGuard TestRecordGapLog TestStorageProbe; do
   java -cp out com.example.vehiclespeed.$t
 done
 ```
@@ -42,6 +42,8 @@ done
 | `TestCapacityEstimator` | v3.148 电池容量能量/SOC 自校准：采样区间门槛、5 样本+30s 稳定、中位数抗抖、离群 15% 拒绝、重置 | 32 |
 | `TestPropCatalog` | v3.148 属性目录：标签/车控 prop+area 唯一、安全带 5 区域补齐、伪条目域计数 | 10 |
 | `TestRecordFileGuard` | v3.149 落盘守卫：.part 临时名、1KB 转正门槛、改名覆盖、旧 .part/0 字节成片清理（不碰用户文件） | 52 |
+| `TestRecordGapLog` | v3.150 缺失台账：解析容错、追加/合并相邻/原因去重（最多3段）、短于1秒忽略、条数截断、按日期检索与文案 | 40 |
+| `TestStorageProbe` | v3.150 存储探测：写测速与临时文件清理、目录失败处理、慢盘降档/极慢回落本机/本机不降级阈值边界 | 37 |
 
 > 注意：`TripStore`/`TripRecorder`/`TripPage`/`EnergyStore`/`EnergyMonitor`/`EnergyPage`/
 > `InsightsPage`/`LedgerToolsPage`/`PropCapture`/`LedgerExport`/`ConfigSnapshotStore`/

@@ -30,7 +30,7 @@ else
   VC=1
 fi
 echo "$VC" > "$VERSION_FILE"
-VNAME="3.149"
+VNAME="3.150"
 echo "versionCode=$VC versionName=$VNAME"
 
 rm -rf "$BUILD"

@@ -472,12 +472,19 @@ static MainActivity sTickAct; // v3.12 P6：闭包所属代（换代重建，不
         diagTv.setPadding(8, 8, 8, 8);
         diagTv.setTextColor(0xFF7FBFFF);
         llPlayList.addView(diagTv);
+        // v3.150：录像缺失台账（仅行车记录；哨兵标签页不显示）
+        java.util.List<RecordGapLog.Gap> gaps = playTab == 1
+                ? new java.util.ArrayList<RecordGapLog.Gap>() : DashcamPage.readGaps(act);
+        java.util.Set<String> gapDatesShown = new java.util.HashSet<>();
         if (rows.isEmpty()) {
             android.widget.TextView tv = new android.widget.TextView(act);
             tv.setText(playTab == 2 ? "暂无行车记录会话"
                     : playTab == 1 ? "暂无哨兵会话" : "暂无录像会话");
             tv.setPadding(8, 16, 8, 16);
             llPlayList.addView(tv);
+            if (playTab != 1) {
+                addGapGroupsDesc(act, gaps, gapDatesShown);
+            }
             return;
         }
         String lastDate = "";
@@ -491,12 +498,10 @@ static MainActivity sTickAct; // v3.12 P6：闭包所属代（换代重建，不
             String dateKey = timeText.length() >= 10 ? timeText.substring(0, 10) : timeText;
             if (!dateKey.equals(lastDate)) { // v3.148：按日期分组显示
                 lastDate = dateKey;
-                android.widget.TextView dh = new android.widget.TextView(act);
-                dh.setText("── " + dateKey + " ──");
-                dh.setTextSize(11);
-                dh.setPadding(8, 14, 8, 2);
-                dh.setTextColor(0xFF7FBFFF);
-                llPlayList.addView(dh);
+                addPlayDateHeader(act, dateKey);
+                if (playTab != 1 && gapDatesShown.add(dateKey)) {
+                    addGapRows(act, RecordGapLog.gapsOnDate(gaps, dateKey));
+                }
             }
             StringBuilder sb = new StringBuilder();
             // v3.148：行车记录仪会话（父目录为 Dashcam）加前缀；会话显示可读时间与来源语义
@@ -547,6 +552,68 @@ static MainActivity sTickAct; // v3.12 P6：闭包所属代（换代重建，不
             del.setOnClickListener(v -> confirmDeleteSession(act, sd, mb));
             rowL.addView(del);
             llPlayList.addView(rowL);
+        }
+        // v3.150：有缺失但当天没有任何成片会话的日期，也补日期分组与缺失提示
+        if (playTab != 1) {
+            addGapGroupsDesc(act, gaps, gapDatesShown);
+        }
+    }
+
+    /** v3.150：回放日期分组标题 */
+    private static void addPlayDateHeader(MainActivity act, String dateKey) {
+        android.widget.TextView dh = new android.widget.TextView(act);
+        dh.setText("── " + dateKey + " ──");
+        dh.setTextSize(11);
+        dh.setPadding(8, 14, 8, 2);
+        dh.setTextColor(0xFF7FBFFF);
+        llPlayList.addView(dh);
+    }
+
+    /** v3.150：一行或多行「⚠ 录像缺失 时间段（时长）· 原因」 */
+    private static void addGapRows(MainActivity act, java.util.List<RecordGapLog.Gap> dayGaps) {
+        if (dayGaps == null || dayGaps.isEmpty()) {
+            return;
+        }
+        for (RecordGapLog.Gap g : dayGaps) {
+            android.widget.TextView tv = new android.widget.TextView(act);
+            tv.setText(RecordGapLog.rowText(g));
+            tv.setTextSize(12);
+            tv.setPadding(12, 8, 12, 8);
+            tv.setTextColor(0xFFFF7043);
+            tv.setBackgroundResource(R.drawable.shape_input);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = 6;
+            tv.setLayoutParams(lp);
+            llPlayList.addView(tv);
+        }
+    }
+
+    /** v3.150：把尚未显示日期分组的缺失记录按日期倒序追加到列表 */
+    private static void addGapGroupsDesc(MainActivity act, java.util.List<RecordGapLog.Gap> gaps,
+                                         java.util.Set<String> shownDates) {
+        if (gaps == null || gaps.isEmpty()) {
+            return;
+        }
+        java.util.TreeMap<String, java.util.List<RecordGapLog.Gap>> byDate =
+                new java.util.TreeMap<>(java.util.Collections.reverseOrder());
+        for (RecordGapLog.Gap g : gaps) {
+            String dk = RecordGapLog.dateKey(g.startMs);
+            if (shownDates.contains(dk)) {
+                continue;
+            }
+            java.util.List<RecordGapLog.Gap> lst = byDate.get(dk);
+            if (lst == null) {
+                lst = new java.util.ArrayList<>();
+                byDate.put(dk, lst);
+            }
+            lst.add(g);
+        }
+        for (java.util.Map.Entry<String, java.util.List<RecordGapLog.Gap>> e : byDate.entrySet()) {
+            shownDates.add(e.getKey());
+            addPlayDateHeader(act, e.getKey());
+            addGapRows(act, e.getValue());
         }
     }
 

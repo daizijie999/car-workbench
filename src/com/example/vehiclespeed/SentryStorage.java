@@ -107,6 +107,26 @@ public final class SentryStorage {
     }
 
     /**
+     * v3.150：本机存储根（应用外部私有目录下 Sentry，与 listChoices 首项同口径）。
+     * 供 U 盘写入探测失败时本次录制回落到本机存储。
+     */
+    public static File localSentryRoot(Context c) {
+        if (c == null) {
+            return null;
+        }
+        File base = c.getExternalFilesDir(null);
+        if (base == null) {
+            base = c.getFilesDir();
+        }
+        if (base == null) {
+            return null;
+        }
+        File inner = new File(base, "Sentry");
+        tryMkdir(inner);
+        return inner;
+    }
+
+    /**
      * v3.146：哨兵存储可选列表（本机存储 + 已挂载 U 盘，含实际可写根目录），
      * 供哨兵页下拉选择，替代手写路径。顺序：本机存储在前，其后 U 盘卷。
      */

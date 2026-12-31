@@ -44,6 +44,16 @@ public final class DashcamPage {
     static String dcFirstSession;
     static long dcLastElapsedMs, dcLastBytes;
     static int dcLastSegs;
+    // ---- v3.150：录像缺失台账 + 存储写入探测 ----
+    static long dcAttemptWall;             // 本轮起录尝试开始（wall ms），缺失区间起点候选
+    static long dcGapAnchor;               // 未闭合缺失区间起点（wall ms；0=无）
+    static String dcGapReason;             // 未闭合缺失原因（用户可读）
+    static long dcNoCamWall;               // 摄像头断流开始（wall ms）
+    static long dcSegWallStart;            // 当前段开始（wall ms），分段写入失败时定位缺失
+    static volatile int dcStartSeq;        // 起录令牌：停止/新起录会使旧探测回调失效
+    static String probePath;               // 存储探测缓存（同一目录 60s 内复用，避免每次重试卡慢盘）
+    static long probeWall;
+    static StorageProbe.Result probeRes;
 
     static boolean isOn() {
         return dcActive;
@@ -227,20 +237,85 @@ public final class DashcamPage {
         }
         dcRecovery.reset(); // 新一次启动意图，重置连续失败计数
         dcStartPending = true;
-        SentryCore.ensureUidUnlockThen(c, () -> {
-            dcStartPending = false;
-            startEngine(c);
+        invalidateProbe(); // v3.150：每次手动起录重新测一次当前存储写入速度
+        SentryCore.ensureUidUnlockThen(c, () -> startEngine(c));
+    }
+
+    /** v3.150：存储探测缓存（同一目录 60s 内复用；手动起录会失效重测） */
+    static void invalidateProbe() {
+        probeRes = null;
+        probePath = null;
+        probeWall = 0;
+    }
+
+    static synchronized StorageProbe.Result probeCached(File dcRoot) {
+        String p = dcRoot == null ? "" : dcRoot.getAbsolutePath();
+        long now = System.currentTimeMillis();
+        if (probeRes != null && p.equals(probePath) && now - probeWall < 60_000L) {
+            return probeRes;
+        }
+        StorageProbe.Result r = StorageProbe.probe(dcRoot, StorageProbe.PROBE_BYTES);
+        probeRes = r;
+        probePath = p;
+        probeWall = now;
+        return r;
+    }
+
+    /** 启动引擎（异步：后台探测目标存储写入速度 → 主线程按探测结果决定档位/是否回落本机） */
+    static void startEngine(final android.content.Context act) {
+        final android.content.Context app = act.getApplicationContext() != null
+                ? act.getApplicationContext() : act;
+        final int seq = ++dcStartSeq;
+        AppCore.exe.execute(() -> {
+            StorageProbe.Result pr;
+            try {
+                SentryStorage.Dir d = SentryStorage.pickDir(app, SentryPrefs.saveDir(app));
+                if (d == null || d.label.startsWith("⚠")) {
+                    pr = null;
+                } else {
+                    pr = probeCached(SentryStorage.dashcamRoot(d.dir)); // v3.150：U 盘写入测速
+                }
+            } catch (Throwable t) {
+                pr = new StorageProbe.Result(false, 0, 0, "探测异常:" + t.getMessage());
+            }
+            final StorageProbe.Result fpr = pr;
+            AppCore.ui.post(() -> {
+                if (seq != dcStartSeq) {
+                    return; // 探测期间被停止/重开：丢弃过期回调
+                }
+                startEngineNow(app, fpr);
+            });
         });
     }
 
-    /** 启动引擎（uid 保险回调驱动，主线程） */
-    static void startEngine(android.content.Context act) {
+    /** 启动引擎（主线程；fpr 为存储探测结果，可空） */
+    static void startEngineNow(android.content.Context act, StorageProbe.Result fpr) {
+        dcStartPending = false;
         SentryStorage.Dir d = SentryStorage.pickDir(act, SentryPrefs.saveDir(act));
         if (d.label.startsWith("⚠")) {
             AppCore.toast(d.label);
             return;
         }
-        File dcRoot = SentryStorage.dashcamRoot(d.dir);
+        boolean isLocal = !d.label.startsWith("U盘");
+        int userTier = SentryPrefs.quadRes(act);
+        int userMbps = SentryPrefs.quadBitMbps(act);
+        StorageProbe.Decision dec = StorageProbe.decide(fpr, userTier, userMbps, isLocal);
+        File root = d.dir;
+        if (dec.action == StorageProbe.Action.FALLBACK_LOCAL) {
+            File localRoot = SentryStorage.localSentryRoot(act);
+            if (localRoot != null) {
+                root = localRoot; // 仅本次回落，不改用户持久化的保存位置
+                AppCore.log("[行车记录仪] " + dec.note);
+                AppCore.toast(dec.note);
+            }
+        } else if (dec.action == StorageProbe.Action.DEGRADE) {
+            AppCore.log("[行车记录仪] " + dec.note);
+            AppCore.toast(dec.note);
+        } else if (fpr != null) {
+            AppCore.log("[行车记录仪] 存储写入探测：" + fpr
+                    + (isLocal ? "（本机）" : "（U盘）"));
+        }
+        File dcRoot = SentryStorage.dashcamRoot(root);
         String cleaned = SentryStorage.enforceLimit(dcRoot, SentryPrefs.dashcamLimitMb(act), null); // v3.144 记录仪独立上限
         if (cleaned != null) {
             AppCore.log("记录仪P6 " + cleaned);
@@ -258,9 +333,13 @@ public final class DashcamPage {
         dcLastElapsedMs = 0;
         dcLastBytes = 0;
         dcLastSegs = 0;
-        int mbps = SentryPrefs.quadBitMbps(act);
-        int[] sz = SentryPrefs.quadResSize(SentryPrefs.quadRes(act), true); // 固定 16:9
-        AppCore.log("[行车记录仪] 会话 → Dashcam/" + session.getName()
+        int mbps = dec.mbps;
+        int[] sz = SentryPrefs.quadResSize(dec.tier, true); // 固定 16:9；慢盘自动降档为省档
+        if (dec.action != StorageProbe.Action.NORMAL) {
+            AppCore.log("[行车记录仪] 本次录制参数：" + sz[0] + "×" + sz[1] + " · " + mbps
+                    + " Mbps（探测自适应）");
+        }
+        AppCore.log("[行车记录仪] 会话 → " + dcRoot.getName() + "/" + session.getName()
                 + "（" + sz[0] + "×" + sz[1] + " · " + mbps + " Mbps · 分段 "
                 + SentryPrefs.dcSegMinutes(act) + " 分钟 · 无移动/振动检测）");
         dcActive = true;
@@ -268,6 +347,9 @@ public final class DashcamPage {
         dcSegCount = 1;
         dcStartMono = android.os.SystemClock.elapsedRealtime();
         dcNoCamSince = 0; // v3.149
+        dcNoCamWall = 0;  // v3.150
+        dcAttemptWall = System.currentTimeMillis(); // v3.150：缺失区间候选起点
+        dcSegWallStart = 0;
         // 引擎：motionCb=null → 不建运动检测旁路（零检测开销，纯连续录制）
         AppCore.quadRec = new QuadRecorder(act, SentryPrefs.camIds(act),
                 makeDcListener(), AppCore::log, null);
@@ -281,7 +363,16 @@ public final class DashcamPage {
         startTick(); // v3.144：即使相机打开失败也保持节拍，以便启动失败自愈接管
     }
 
+    /** 用户/外部停止：闭合未结束的缺失区间后停引擎 */
     static void stopEngine(android.content.Context act) {
+        closeGap(act);
+        stopEngineInternal(act);
+    }
+
+    /** 引擎停止本体（自愈重启时使用，不闭合缺失区间，让前后缺失合并成一条） */
+    static void stopEngineInternal(android.content.Context act) {
+        dcStartSeq++; // v3.150：使进行中的异步探测/启动失效
+        dcStartPending = false;
         // v3.147：停止前定格末次状态（悬浮窗矩形状态卡继续显示「已停止」）
         if (dcStartTs > 0) {
             dcLastElapsedMs = Math.max(0L,
@@ -304,6 +395,9 @@ public final class DashcamPage {
         AppCore.quadRec = null;
         dcActive = false;
         dcNoCamSince = 0; // v3.149
+        dcNoCamWall = 0;
+        dcAttemptWall = 0;
+        // dcSegWallStart 留给 onRecordStopped 回调判断该段是否写入失败后清空
         updateStatus();
         SentryCore.syncSentryService(act); // 无其他录制则撤前台服务（幂等）
     }
@@ -319,6 +413,9 @@ public final class DashcamPage {
             @Override
             public void onError(String camId, String msg) {
                 AppCore.log("✗ [行车记录仪] " + msg);
+                // v3.150：引擎级失败（相机被占用/初始化失败）→ 记缺失起点（多次失败合并为一段）
+                openGapAt(dcAttemptWall > 0 ? dcAttemptWall : System.currentTimeMillis(),
+                        gapReasonFromMsg(msg));
                 // v3.149：启动失败（如相机被原车记录仪占用）且引擎已不可录 → 清空会话目录，避免空目录堆积
                 if (AppCore.quadRec == null || !AppCore.quadRec.isRecording()) {
                     SentryStorage.tidySession(AppCore.sessionDir);
@@ -329,6 +426,8 @@ public final class DashcamPage {
             @Override
             public void onRecordStarted(String camId, File file, android.util.Size size) {
                 dcStartTs = android.os.SystemClock.uptimeMillis();
+                dcSegWallStart = System.currentTimeMillis(); // v3.150：段起点（失败时定缺失区间）
+                closeGap(AppCore.ctx()); // v3.150：已恢复录制，闭合缺失区间
                 AppCore.log("[行车记录仪] ● 起录 → " + file.getAbsolutePath());
                 BlindPage.requestBorrowFrame(); // 盲区窗开着则切借帧
                 updateStatus();
@@ -343,6 +442,15 @@ public final class DashcamPage {
                     }
                 } catch (Exception ignore) {
                 }
+                // v3.150：本段未成片（收尾失败/无有效帧）→ 该段时长计入录像缺失
+                if (!ok && dcSegWallStart > 0) {
+                    android.content.Context c = AppCore.ctx();
+                    if (c != null) {
+                        storeGap(c, dcSegWallStart, System.currentTimeMillis(),
+                                "录像写入失败（该段未成片）");
+                    }
+                }
+                dcSegWallStart = 0;
                 AppCore.log("[行车记录仪] ■ 已停止: "
                         + (file != null ? file.getName() : ""));
                 SentryStorage.tidySession(file != null ? file.getParentFile() : null);
@@ -357,6 +465,11 @@ public final class DashcamPage {
                         partial.delete();
                     }
                 } catch (Exception ignore) {
+                }
+                // v3.150：首帧无数据 → 从本轮尝试起点记缺失；切片失败旧段仍在录，不计缺失
+                if (msg != null && !msg.contains("切片失败")) {
+                    openGapAt(dcAttemptWall > 0 ? dcAttemptWall : System.currentTimeMillis(),
+                            gapReasonFromMsg(msg));
                 }
                 AppCore.log("✗ [行车记录仪] 录制失败: " + msg);
                 stopTick();
@@ -452,6 +565,7 @@ public final class DashcamPage {
                     if (qr.hasStreaming()) {
                         dcRecovery.recordSuccess(); // v3.144：确认进入录制且画面正常，清零连续失败
                         dcNoCamSince = 0;
+                        dcNoCamWall = 0;
                         if (act != null && tvDcStatus != null) {
                             tvDcStatus.setText("● 录制中（" + elapsedStr()
                                     + " · 第 " + dcSegCount + " 段）");
@@ -460,8 +574,12 @@ public final class DashcamPage {
                         // v3.149：摄像头被原车记录仪抢占 → 全部断流仍写黑帧属无效录制，超 6s 自愈
                         if (dcNoCamSince == 0) {
                             dcNoCamSince = now;
+                            dcNoCamWall = System.currentTimeMillis();
                         } else if (now - dcNoCamSince > 6000L) {
+                            long gw = dcNoCamWall > 0 ? dcNoCamWall : System.currentTimeMillis();
                             dcNoCamSince = 0;
+                            dcNoCamWall = 0;
+                            openGapAt(gw, "摄像头画面中断（可能被原车记录仪占用）");
                             recoverDc(AppCore.ctx(), "摄像头画面中断（可能被原车记录仪占用）");
                             AppCore.ui.postDelayed(this, 1000);
                             return;
@@ -474,6 +592,8 @@ public final class DashcamPage {
                     dcNoCamSince = 0;
                     if (now - dcStartMono > 6000L) {
                         // v3.144：启动后 6s 仍未进入录制 → 判定启动失败，受限自愈
+                        openGapAt(dcAttemptWall > 0 ? dcAttemptWall : System.currentTimeMillis(),
+                                "启动失败（可能相机被占用）");
                         recoverDc(AppCore.ctx(), "引擎启动后未进入录制状态（可能相机被原车记录仪占用）");
                     }
                 }
@@ -494,14 +614,15 @@ public final class DashcamPage {
             AppCore.log("⚠ [行车记录仪] 自愈跳过：" + why + " → " + d.reason);
             if (dcRecovery.consecutive() >= RecoveryPolicy.DEFAULT_MAX_CONSECUTIVE) {
                 AppCore.log("✗ [行车记录仪] 连续自愈失败，停止录制（fail-safe）");
-                stopEngine(act);
+                closeGap(act); // v3.150：闭合缺失区间，回放可见
+                stopEngineInternal(act);
                 AppCore.toast("行车记录仪多次自愈失败，已停止录制");
             }
             return;
         }
         dcRecovery.recordAttempt(now);
         AppCore.log("[行车记录仪] 失败自愈：" + why + " → " + d.reason);
-        stopEngine(act);
+        stopEngineInternal(act); // v3.150：自愈重启不闭合缺失区间（前后合并为一条）
         startEngine(act); // 绕过 start() 的 dcRecovery.reset()，保持连续失败计数
     }
 
@@ -509,6 +630,90 @@ public final class DashcamPage {
         if (sDcTick != null) {
             AppCore.ui.removeCallbacks(sDcTick);
             sDcTick = null;
+        }
+    }
+
+    // ---------------- v3.150：录像缺失台账（回放提示） ----------------
+
+    private static final String GAP_PREFS = "dashcam_gaps";
+    private static final String GAP_KEY = "log";
+
+    /** 渲染到回放列表的缺失原因：把技术错误翻译为用户能理解的一句话 */
+    static String gapReasonFromMsg(String msg) {
+        if (msg == null) {
+            return "录制失败";
+        }
+        if (msg.contains("摄像头") || msg.contains("相机")) {
+            return "相机被占用/无画面";
+        }
+        if (msg.contains("首帧") || msg.contains("无数据")) {
+            return "编码器无画面";
+        }
+        if (msg.contains("写入") || msg.contains("存储") || msg.contains("surface")
+                || msg.contains("prepare")) {
+            return "存储/编码写入失败";
+        }
+        String t = msg.trim();
+        return t.length() > 24 ? t.substring(0, 24) : t;
+    }
+
+    /** 打开（或续接）一段缺失：保留最早起点，原因更新为最新一次 */
+    static void openGapAt(long wallMs, String reason) {
+        if (wallMs <= 0) {
+            wallMs = System.currentTimeMillis();
+        }
+        if (dcGapAnchor == 0 || wallMs < dcGapAnchor) {
+            dcGapAnchor = wallMs;
+        }
+        if (reason != null && !reason.isEmpty()) {
+            dcGapReason = reason;
+        }
+    }
+
+    /** 闭合缺失区间并落盘台账（anchor=0 时无操作；ctx 为空只清状态） */
+    static void closeGap(android.content.Context c) {
+        long a = dcGapAnchor;
+        String why = dcGapReason == null ? "录制失败" : dcGapReason;
+        dcGapAnchor = 0;
+        dcGapReason = null;
+        if (a <= 0) {
+            return;
+        }
+        if (c == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now > a) {
+            storeGap(c, a, now, why);
+        }
+    }
+
+    /** 写入一条缺失记录（与已有记录合并/去重，最多保留 100 条） */
+    static void storeGap(android.content.Context c, long startMs, long endMs, String reason) {
+        try {
+            android.content.SharedPreferences sp = c.getSharedPreferences(GAP_PREFS,
+                    android.content.Context.MODE_PRIVATE);
+            String old = sp.getString(GAP_KEY, "");
+            String nl = RecordGapLog.append(old, startMs, endMs, reason,
+                    RecordGapLog.MAX_ENTRIES);
+            if (!nl.equals(old)) {
+                sp.edit().putString(GAP_KEY, nl).apply();
+            }
+        } catch (Throwable ignore) {
+        }
+    }
+
+    /** 读取全部缺失记录（时间升序；无记录返回空表） */
+    static java.util.List<RecordGapLog.Gap> readGaps(android.content.Context c) {
+        if (c == null) {
+            return new java.util.ArrayList<>();
+        }
+        try {
+            String log = c.getSharedPreferences(GAP_PREFS,
+                    android.content.Context.MODE_PRIVATE).getString(GAP_KEY, "");
+            return RecordGapLog.parse(log);
+        } catch (Throwable ignore) {
+            return new java.util.ArrayList<>();
         }
     }
 
