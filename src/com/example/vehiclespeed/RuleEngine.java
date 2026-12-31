@@ -105,6 +105,8 @@ public class RuleEngine {
     static final class Cond {
         final String label;
         final long prop;
+        /** v3.146 多区域属性：读取的 areaId（0=全局；旧规则缺省 0） */
+        final int area;
         final String op;    // eq/ne/gt/lt
         final int value;
         final int value2;
@@ -114,16 +116,23 @@ public class RuleEngine {
         final String lv;
 
         Cond(String label, long prop, String op, int value, int value2) {
-            this(label, prop, op, value, value2, null);
+            this(label, prop, 0, op, value, value2, null, null);
         }
 
         Cond(String label, long prop, String op, int value, int value2, String ref) {
-            this(label, prop, op, value, value2, ref, null);
+            this(label, prop, 0, op, value, value2, ref, null);
         }
 
         Cond(String label, long prop, String op, int value, int value2, String ref, String lv) {
+            this(label, prop, 0, op, value, value2, ref, lv);
+        }
+
+        /** v3.146 带区域条件（如 安全带状态·前排左侧/右侧 同 propId 不同 area） */
+        Cond(String label, long prop, int area, String op, int value, int value2,
+             String ref, String lv) {
             this.label = label;
             this.prop = prop;
+            this.area = area;
             this.op = op;
             this.value = value;
             this.value2 = value2;
@@ -132,12 +141,12 @@ public class RuleEngine {
         }
     }
 
-    /** v3.99 条件左值读取：lv 非空取变量当前值（无该变量按 0），否则实时读属性 */
+    /** v3.99 条件左值读取：lv 非空取变量当前值（无该变量按 0），否则实时读属性（v3.146 按 area 读） */
     private int condLhs(Cond c) throws Exception {
         if (c.lv != null) {
             return VarStore.get(c.lv);
         }
-        return readIntProp(c.prop);
+        return readIntProp(c.prop, c.area);
     }
 
     /** v3.96 条件比较右值：带 ref 取变量当前值（无该变量按 0），否则用条件常量 */
@@ -441,6 +450,8 @@ public class RuleEngine {
     static final class Rule {
         final String name;
         final long trigProp;
+        /** v3.146 触发属性区域（所选条目 areaId；0=不区分区域/全局，兼容旧规则） */
+        final int trigArea;
         final String trigOp;      // eq/ne/gt/lt/range
         final int trigValue;
         final int trigValue2;     // range 上限
@@ -495,13 +506,23 @@ public class RuleEngine {
                     null, null, null);
         }
 
-        /** v3.98 带分支构造器（bConds=null 表示无分支） */
+        /** v3.98 带分支构造器（bConds=null 表示无分支）；v3.146 旧签名区域默认 0 */
         Rule(String name, long trigProp, String trigOp, int trigValue, int trigValue2,
+             Cond[] conds, Action[] actions, Action[] exitActions,
+             int retry, int cooldownMs, boolean enabled, boolean shieldKey,
+             Cond[] bConds, Action[] bThen, Action[] bElse) {
+            this(name, trigProp, 0, trigOp, trigValue, trigValue2, conds, actions,
+                    exitActions, retry, cooldownMs, enabled, shieldKey, bConds, bThen, bElse);
+        }
+
+        /** v3.146 带触发区域的完整构造器（trigArea=0 兼容全局/旧规则） */
+        Rule(String name, long trigProp, int trigArea, String trigOp, int trigValue, int trigValue2,
              Cond[] conds, Action[] actions, Action[] exitActions,
              int retry, int cooldownMs, boolean enabled, boolean shieldKey,
              Cond[] bConds, Action[] bThen, Action[] bElse) {
             this.name = name;
             this.trigProp = trigProp;
+            this.trigArea = trigArea;
             this.trigOp = normOp(trigOp);
             this.trigValue = trigValue;
             this.trigValue2 = trigValue2;
@@ -647,7 +668,7 @@ public class RuleEngine {
                     continue;
                 }
                 try {
-                    int cur = readIntProp(sr.trigProp);
+                    int cur = readIntProp(sr.trigProp, sr.trigArea);
                     if (cur != 255 && cur >= 0 && match(cur, sr.trigOp, sr.trigValue, sr.trigValue2)) {
                         sr.sceneActive = true;
                         if (activeScene == null) {
@@ -1031,6 +1052,10 @@ public class RuleEngine {
                 long now = android.os.SystemClock.elapsedRealtime();
                 for (Rule r : snapshot) {
                     if (!r.enabled || r.trigProp != prop) {
+                        continue;
+                    }
+                    // v3.146：多区域属性按所选区域过滤（0=不区分区域，兼容旧规则）
+                    if (r.trigArea != 0 && area != r.trigArea) {
                         continue;
                     }
                     // v3.64 场景规则：按触发值真假沿驱动 进入/退出 动作（不走冷却/匹配路径）。
@@ -1498,7 +1523,7 @@ public class RuleEngine {
         } else if ("vehicle".equals(t.kind)) {
             Integer cur = null;
             try {
-                cur = readIntProp(t.prop);
+                cur = readIntProp(t.prop, t.area); // v3.146：按目标区域回读
             } catch (Throwable ignore) {
                 cur = WriteRegistry.veh(t.prop, t.area); // 回读失败回落登记
             }
@@ -1580,12 +1605,18 @@ public class RuleEngine {
         }
     }
 
-    /** 条件读取：车控域实时 get，取 int32Values[0] */
+    /** 条件读取：车控域实时 get，取 int32Values[0]（默认 area=0） */
     private int readIntProp(long propId) throws Exception {
-        String raw = hal.getRawProp(propId, 0);
+        return readIntProp(propId, 0);
+    }
+
+    /** v3.146：按区域读取属性（多区域属性如安全带左右各读各的 area） */
+    private int readIntProp(long propId, int area) throws Exception {
+        String raw = hal.getRawProp(propId, area);
         String v = firstArrVal(raw == null ? "" : raw, "int32Values");
         if (v == null) {
-            throw new RuntimeException("属性无 int32 值: 0x" + Long.toHexString(propId));
+            throw new RuntimeException("属性无 int32 值: 0x" + Long.toHexString(propId)
+                    + " area=" + area);
         }
         return (int) Double.parseDouble(v);
     }
@@ -1757,6 +1788,7 @@ public class RuleEngine {
         }
         // v3.74 按键屏蔽下线：不再序列化 shieldKey（字段解析兼容保留，恒 false）
         sb.append(",\"trigProp\":").append(r.trigProp);
+        sb.append(",\"trigArea\":").append(r.trigArea); // v3.146 触发区域（0=全局/旧规则）
         sb.append(",\"trigOp\":\"").append(r.trigOp).append('"');
         sb.append(",\"trigVal\":").append(r.trigValue);
         sb.append(",\"trigVal2\":").append(r.trigValue2);
@@ -1786,6 +1818,7 @@ public class RuleEngine {
             if (i > 0) sb.append(',');
             sb.append("{\"label\":\"").append(esc(cs[i].label))
                     .append("\",\"prop\":").append(cs[i].prop)
+                    .append(",\"area\":").append(cs[i].area) // v3.146 条件区域
                     .append(",\"op\":\"").append(cs[i].op).append('"')
                     .append(",\"value\":").append(cs[i].value)
                     .append(",\"value2\":").append(cs[i].value2);
@@ -1885,8 +1918,10 @@ public class RuleEngine {
             }
             long trigProp = trigStr == null ? 0 : Long.parseLong(trigStr);
             int trigVal = tvStr == null ? 0 : (int) Double.parseDouble(tvStr);
+            int trigArea = parseIntOr(numField(json, "trigArea"), 0); // v3.146 多区域属性
             if (manual) {
                 trigProp = 0; // 防御：手动规则绝不订阅属性
+                trigArea = 0;
             }
             String trigOp = normOp(rawField(json, "trigOp"));
             int trigVal2 = parseIntOr(numField(json, "trigVal2"), trigVal);
@@ -1907,7 +1942,7 @@ public class RuleEngine {
             if (actions.isEmpty() && (bCondsL.isEmpty() || bThen.isEmpty())) {
                 return null; // 无动作的规则无意义（有分支时主干可空，但分支条件+then 必须齐）
             }
-            Rule r = new Rule(name, trigProp, trigOp, trigVal, trigVal2,
+            Rule r = new Rule(name, trigProp, trigArea, trigOp, trigVal, trigVal2,
                     conds.toArray(new Cond[0]), actions.toArray(new Action[0]),
                     exitActions.toArray(new Action[0]),
                     retry, cooldownMs, enabled, false,
@@ -1936,8 +1971,9 @@ public class RuleEngine {
             if (p != null && v != null) {
             String cref = strField(c, "ref"); // v3.96 值引用变量
             String clv = strField(c, "lv"); // v3.99 左值变量（判断变量本身）
+            int carea = parseIntOr(numField(c, "area"), 0); // v3.146 条件区域（旧规则缺省 0）
             out.add(new Cond(label == null ? "条件" : label,
-                    Long.parseLong(p),
+                    Long.parseLong(p), carea,
                     normOp(rawField(c, "op")),
                     (int) Double.parseDouble(v),
                     parseIntOr(numField(c, "value2"), 0),

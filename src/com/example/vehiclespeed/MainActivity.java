@@ -635,6 +635,7 @@ public class MainActivity extends Activity {
         initNavFold(); // v2.73：导航折叠
         AppearancePage.initBackground(this); // v2.74（v2.91 迁出）
         FloatBall.restore(this); // v2.96：悬浮球（应用管理页开关控制）
+        FloatBall2.restore(this); // v3.147：副屏球重启恢复（restore 原已定义但未调用）
         SentryService.startResident(this); // P10a：常驻保活（通知文案随录制态切换）
         // 状态面板卡：能量状态点击重读（不主动刷新）
         tvEnergy.setOnClickListener(v -> readEnergy());
@@ -656,6 +657,7 @@ public class MainActivity extends Activity {
             return true;
         });
         logBuildVersion();
+        openPageFromIntent(getIntent()); // v3.147：悬浮窗「关于/详情」拉起指定页
 
         if (USE_LOCAL_ADB) {
             // v1.49：内置 ADB 自提权通道 + STLS/TLS 支持（Shizuku 链路代码保留，见下方 else 分支）
@@ -1120,6 +1122,23 @@ public class MainActivity extends Activity {
                 && !bound && !localAdbBusy) {
             log("onNewIntent：携带开机自启参数 → 连接引擎");
             ensureLocalAdb();
+        }
+        openPageFromIntent(intent); // v3.147：悬浮窗点击「关于/记录仪详情」落到对应页
+    }
+
+    /** v3.147：处理外部指定页（open_page=about/dashcam…）；读取后清除，避免 Activity 重建重复跳转 */
+    private void openPageFromIntent(Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        String page = intent.getStringExtra("open_page");
+        if (page == null || page.isEmpty()) {
+            return;
+        }
+        intent.removeExtra("open_page");
+        if ("about".equals(page) || "dashcam".equals(page) || "sentry".equals(page)
+                || "panel".equals(page)) {
+            showPage(page);
         }
     }
 

@@ -536,7 +536,7 @@ public final class RuleUi {
                 cbPinned.setChecked(edit.pinned);
             } else {
                 etTrigVal.setText(String.valueOf(edit.trigValue));
-                PropCatalog.Entry te = findEntryByVehicle(all, edit.trigProp, 0);
+                PropCatalog.Entry te = findEntryByVehicle(all, edit.trigProp, edit.trigArea); // v3.146 按区域回填
                 int catPos = 0;
                 if (te != null) {
                     if (te.isKey()) {
@@ -1337,6 +1337,7 @@ public final class RuleUi {
         }
         boolean manual = lastTrigCat[0] == 3; // v1.43：类别 2=按键、3=手动
         long trigPropId;
+        int trigArea = 0; // v3.146：触发属性区域（多区域属性如安全带左右）
         int trigVal;
         int trigVal2;
         String trigOp;
@@ -1369,6 +1370,7 @@ public final class RuleUi {
                 return null;
             }
             trigPropId = trigEntries.get(ti).propId;
+            trigArea = trigEntries.get(ti).areaId; // v3.146：保存所选条目的区域
         }
 
         // 条件：动态行逐行收集，选了属性且填了值才纳入（v3.98 抽方法，分支条件共用）
@@ -1441,6 +1443,7 @@ public final class RuleUi {
                 + (manual ? ",\"manual\":true" : "")
                 + (manual && cbPinned.isChecked() ? ",\"pinned\":true" : "")
                 + ",\"trigProp\":" + trigPropId
+                + ",\"trigArea\":" + trigArea
                 + ",\"trigOp\":\"" + trigOp + "\""
                 + ",\"trigVal\":" + trigVal + ",\"trigVal2\":" + trigVal2
                 + ",\"retry\":" + retryN
@@ -1474,6 +1477,7 @@ public final class RuleUi {
                         && ce.audioSet != null;
                 conds.append("{\"label\":\"").append(esc(varLhs ? "变量:" + ce.audioSet : ce.label))
                         .append("\",\"prop\":").append(ce.propId)
+                        .append(",\"area\":").append(ce.areaId) // v3.146：条件按区域读取
                         .append(",\"op\":\"").append(COND_OPS[Math.max(0, cr.spOp.getSelectedItemPosition())])
                         .append("\",\"value\":0,\"value2\":0");
                 if (cv.startsWith("@")) {
@@ -2189,7 +2193,7 @@ public final class RuleUi {
                 sb.append("（已钉快捷卡）");
             }
         } else {
-            sb.append(labelOf(r.trigProp))
+            sb.append(labelOf(r.trigProp, r.trigArea))
                     .append(RuleEngine.opSym(r.trigOp, r.trigValue, r.trigValue2));
         }
         for (RuleEngine.Cond c : r.conds) {
@@ -2304,7 +2308,7 @@ public final class RuleUi {
                     : "sub".equals(a.method) ? " -" + a.value
                     : " =" + a.value);
         }
-        return labelOf(a.propId) + "=" + (a.ref != null ? "@" + a.ref : a.value);
+        return labelOf(a.propId, a.area) + "=" + (a.ref != null ? "@" + a.ref : a.value);
     }
 
     /** v3.99 条件回填对位：lv 变量条件找 var_ 条目（变量列表未拉到时直接补条目进数据源与缓存），否则按 propId */
@@ -2312,7 +2316,7 @@ public final class RuleUi {
                                          ArrayList<PropCatalog.Entry> condEntries,
                                          RuleEngine.Cond c) {
         if (c.lv == null) {
-            return findEntryIndex(condEntries, c.prop);
+            return findEntryIndex(condEntries, c.prop, c.area); // v3.146：prop+area 精确回填
         }
         for (int k = 0; k < condEntries.size(); k++) {
             PropCatalog.Entry e = condEntries.get(k);
@@ -2329,14 +2333,20 @@ public final class RuleUi {
         return condEntries.size() - 1;
     }
 
-    /** propId -> 注册表显示名（找不到回退 hex） */
-    private static String labelOf(long propId) {
+    /** propId -> 注册表显示名（v3.146：优先匹配 area，找不到回退同 propId 首条目/hex） */
+    private static String labelOf(long propId, int area) {
+        PropCatalog.Entry loose = null;
         for (PropCatalog.Entry e : PropCatalog.all()) {
             if (e.propId == propId && !e.isAudio()) {
-                return e.label;
+                if (e.areaId == area) {
+                    return e.label;
+                }
+                if (loose == null) {
+                    loose = e;
+                }
             }
         }
-        return "0x" + Long.toHexString(propId);
+        return loose != null ? loose.label : "0x" + Long.toHexString(propId);
     }
 
     private static int opIndex(String[] ops, String op) {
@@ -2349,14 +2359,21 @@ public final class RuleUi {
         return 0;
     }
 
-    private static int findEntryIndex(ArrayList<PropCatalog.Entry> entries, long propId) {
+    /** v3.146：按 prop+area 精确找条目（多区域属性左右同 propId 不同 area）；找不到退回同 propId 首条 */
+    private static int findEntryIndex(ArrayList<PropCatalog.Entry> entries, long propId, int area) {
+        int loose = -1;
         for (int i = 0; i < entries.size(); i++) {
             PropCatalog.Entry e = entries.get(i);
             if (e != null && e.propId == propId) {
-                return i;
+                if (e.areaId == area) {
+                    return i;
+                }
+                if (loose < 0) {
+                    loose = i;
+                }
             }
         }
-        return -1;
+        return loose;
     }
 
     /** v1.37：在注册表里找车控条目（propId 优先精确 area，退回同 propId 首条目） */

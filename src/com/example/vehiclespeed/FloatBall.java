@@ -44,9 +44,27 @@ public final class FloatBall {
     // ---------- 视图缓存（v3.01） ----------
     static LinearLayout cachedPanel;   // 缓存的整棵面板树（未挂到 WM 时也持有）
     static LinearLayout wfBox;         // 面板内工作流容器（动态刷新区）
-    static TextView dcLabel;           // v3.38：行车记录仪条目（打开时刷新文案）
     static TextView dispLabel;         // v3.39：全屏/分屏切换条目（状态在 QuickOps disp）
     static final java.util.ArrayList<Object[]> opCards = new java.util.ArrayList<>();
+    // ---- v3.147 行车记录仪状态卡（点击悬浮球后矩形实时显示时长/段数/大小） ----
+    static android.content.Context appCtx; // 面板与悬浮球统一 application context（防 Activity 泄漏）
+    static LinearLayout recCard;
+    static TextView recBadge, recTimer, recSecs, recSeg, recSize, recRate, recToggle, recDetail;
+    static View recDot;
+    static String recUiKey;
+    static android.os.Handler recHandler;
+    static final Runnable REC_TICK = new Runnable() {
+        @Override
+        public void run() {
+            if (panel == null) {
+                return;
+            }
+            updateRecCard();
+            if (recHandler != null) {
+                recHandler.postDelayed(this, 1000L);
+            }
+        }
+    };
     // v3.38：车控卡片动态引用（{id, TextView}），开面板统一刷新文案/高亮
     static boolean dirty = true;       // 收藏等设置变更后置脏 → 下次开面板重建
     static int cachedW, cachedH;       // 缓存树预测量尺寸（落位计算用，免重复 measure）
@@ -136,10 +154,21 @@ public final class FloatBall {
         return (int) (v * c.getResources().getDisplayMetrics().density + 0.5f);
     }
 
+    /** v3.147：统一 application context（Activity 销毁/重建后面板与悬浮球不持有旧 Activity） */
+    static android.content.Context appContext(android.content.Context c) {
+        android.content.Context a = c == null ? null : c.getApplicationContext();
+        if (a == null) {
+            a = AppCore.ctx();
+        }
+        return a != null ? a : c;
+    }
+
     static void show(android.content.Context c) {
         if (ball != null) {
             return;
         }
+        c = appContext(c);
+        appCtx = c;
         try {
             if (wm == null) {
                 wm = (WindowManager) c.getSystemService(android.content.Context.WINDOW_SERVICE);
@@ -302,6 +331,7 @@ public final class FloatBall {
     }
 
     static void dismissPanel() {
+        stopRecTicker();
         if (panel != null) {
             try {
                 wm.removeView(panel);
@@ -320,6 +350,8 @@ public final class FloatBall {
 
     static void openPanel(android.content.Context c) {
         try {
+            c = appContext(c);
+            appCtx = c;
             if (wm == null) {
                 wm = (WindowManager) c.getSystemService(android.content.Context.WINDOW_SERVICE);
             }
@@ -380,6 +412,7 @@ public final class FloatBall {
             plp.y = Math.max(0, Math.min(sh - cachedH, pos[1] - dp(c, 8)));
             wm.addView(box, plp);
             panel = box;
+            startRecTicker(); // v3.147：录制状态卡每秒刷新
 
             refreshWorkflows(c, box); // 工作流区异步刷新（不挡显示）
         } catch (Throwable t) {
@@ -402,7 +435,11 @@ public final class FloatBall {
         box.setPadding(dp(c, 8), dp(c, 6), dp(c, 8), dp(c, 8));
         opCards.clear();
 
-        // ---- ① 快捷动作区：2 列卡片（v3.39：去掉哨兵录制入口——哨兵起录请进哨兵页） ----
+        // ---- v3.147 ① 行车记录仪状态卡（矩形实时状态：时长/已录制秒数/段数/大小/码率/开关） ----
+        recCard = buildRecCard(c);
+        box.addView(recCard);
+
+        // ---- ② 快捷动作区：2 列卡片（v3.39：去掉哨兵录制入口——哨兵起录请进哨兵页） ----
         addHeader(box, c, "快捷");
         LinearLayout row1 = gridRow(c);
         row1.addView(cell(c, "⬅ 返回", false, () -> {
@@ -415,12 +452,6 @@ public final class FloatBall {
         }));
         box.addView(row1);
         LinearLayout row2 = gridRow(c);
-        dcLabel = cell(c, DashcamPage.dcActive ? "⏹ 停止行车记录" : "⏺ 行车记录仪",
-                false, () -> {
-                    dismissPanel();
-                    DashcamPage.toggle(AppCore.ctx());
-                });
-        row2.addView(dcLabel);
         // v3.39：全屏/分屏切换卡（QuickOps disp——状态/执行/记忆全在 QuickOps，
         // 与主页车控卡共用同一状态；车控区循环里已跳过 disp 防重复）
         dispLabel = cell(c, com.example.vehiclespeed.QuickOps.label(c, "disp"),
@@ -429,19 +460,12 @@ public final class FloatBall {
                     com.example.vehiclespeed.QuickOps.toggle(AppCore.ctx(), "disp");
                 });
         row2.addView(dispLabel);
-        box.addView(row2);
-        // v3.50：关于入口 → 跳转 App 内「关于」页（内嵌页面，零对话框零闪退）
-        LinearLayout row3 = gridRow(c);
-        row3.addView(cell(c, "ℹ 关于", false, () -> {
+        // v3.50/v3.147：关于入口 → 拉起主界面并落到「关于」页（修复后台点击不显示主界面）
+        row2.addView(cell(c, "ℹ 关于", false, () -> {
             dismissPanel();
-            android.app.Activity a = AppCore.liveActivity();
-            if (a instanceof MainActivity && !a.isFinishing() && !a.isDestroyed()) {
-                AppCore.ui.post(() -> ((MainActivity) a).showPage("about"));
-            } else {
-                AppCore.toast("请先打开车控工作台，再查看「关于」");
-            }
+            openMainPage(c, "about");
         }));
-        box.addView(row3);
+        box.addView(row2);
 
         // ---- 车控区：2 列卡片（文本随状态，开启态青色高亮） ----
         boolean anyOp = false;
@@ -661,8 +685,8 @@ public final class FloatBall {
 
     // ---------- 面板控件（v3.38 网格卡片版） ----------
 
-    /** v3.38：面板固定宽（dp）——分区网格布局的基准宽度 */
-    static final int PANEL_W = 224;
+    /** v3.38：面板固定宽（dp）——分区网格布局的基准宽度；v3.147 状态卡加宽 224→252 */
+    static final int PANEL_W = 252;
 
     /** v3.38：卡片背景（常态色可变 + 按压变亮反馈） */
     static android.graphics.drawable.StateListDrawable cardBg(
@@ -780,11 +804,10 @@ public final class FloatBall {
         box.addView(sep, lp);
     }
 
-    /** v3.38：开面板统一刷新动态文案与高亮。v3.39：去哨兵录像条目，+disp 切换卡。 */
+    /** v3.38：开面板统一刷新动态文案与高亮。v3.39：去哨兵录像条目，+disp 切换卡。
+     *  v3.147：+行车记录仪状态卡实时刷新。 */
     static void refreshDynamic(android.content.Context c) {
-        if (dcLabel != null) {
-            dcLabel.setText(DashcamPage.dcActive ? "⏹ 停止行车记录" : "⏺ 行车记录仪");
-        }
+        updateRecCard();
         if (dispLabel != null) {
             boolean act = com.example.vehiclespeed.QuickOps.active(c, "disp");
             dispLabel.setText(com.example.vehiclespeed.QuickOps.label(c, "disp"));
@@ -798,6 +821,276 @@ public final class FloatBall {
             tv.setText(com.example.vehiclespeed.QuickOps.label(c, id));
             tv.setTextColor(act ? 0xFF26C6DA : 0xFFEEEEEE);
             tv.setBackground(cardBg(c, act ? 0x2626C6DA : 0x14FFFFFF));
+        }
+    }
+
+    // ================= v3.147 行车记录仪状态卡（矩形）+ 拉起主界面 =================
+
+    /** 状态卡：圆角矩形 + 录制高亮描边 + 大计时 + 三格指标（段数/大小/码率）+ 开关/详情 */
+    static LinearLayout buildRecCard(android.content.Context c) {
+        recUiKey = null;
+        LinearLayout card = new LinearLayout(c);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(c, 12), dp(c, 10), dp(c, 12), dp(c, 10));
+
+        LinearLayout head = new LinearLayout(c);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        recDot = new View(c);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(c, 8), dp(c, 8));
+        dlp.rightMargin = dp(c, 6);
+        head.addView(recDot, dlp);
+        TextView title = new TextView(c);
+        title.setText("行车记录仪");
+        title.setTextSize(11);
+        title.setTextColor(0xB3FFFFFF);
+        head.addView(title, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        recBadge = new TextView(c);
+        recBadge.setText("待机");
+        recBadge.setTextSize(11);
+        recBadge.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        recBadge.setTextColor(0xFF9AA4B2);
+        head.addView(recBadge);
+        card.addView(head);
+
+        recTimer = new TextView(c);
+        recTimer.setText("00:00:00");
+        recTimer.setTextSize(26);
+        recTimer.setTypeface(android.graphics.Typeface.MONOSPACE,
+                android.graphics.Typeface.BOLD);
+        recTimer.setTextColor(0xFFF5F7FA);
+        recTimer.setIncludeFontPadding(false);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(c, 6);
+        card.addView(recTimer, tlp);
+
+        recSecs = new TextView(c);
+        recSecs.setText("已录制 0 秒");
+        recSecs.setTextSize(10);
+        recSecs.setTextColor(0x99FFFFFF);
+        card.addView(recSecs);
+
+        LinearLayout stats = new LinearLayout(c);
+        stats.setOrientation(LinearLayout.HORIZONTAL);
+        recSeg = statCell(c, stats, "段数");
+        recSize = statCell(c, stats, "大小");
+        recRate = statCell(c, stats, "码率");
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = dp(c, 8);
+        card.addView(stats, slp);
+
+        LinearLayout btns = new LinearLayout(c);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        recToggle = pill(c, "● 开始录制", 0xFF26C6DA, 0xFF0A1418);
+        recToggle.setOnClickListener(v -> {
+            dismissPanel();
+            DashcamPage.toggle(AppCore.ctx() != null ? AppCore.ctx() : c);
+        });
+        recDetail = pill(c, "记录仪详情", 0x22FFFFFF, 0xFFEEEEEE);
+        recDetail.setOnClickListener(v -> {
+            dismissPanel();
+            openMainPage(c, "dashcam");
+        });
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(c, 34), 1f);
+        lp1.rightMargin = dp(c, 4);
+        btns.addView(recToggle, lp1);
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, dp(c, 34), 1f);
+        lp2.leftMargin = dp(c, 4);
+        btns.addView(recDetail, lp2);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(c, 8);
+        card.addView(btns, blp);
+        return card;
+    }
+
+    /** 状态卡指标格：值（返回给调用方刷新）+ 标签 */
+    static TextView statCell(android.content.Context c, LinearLayout row, String label) {
+        LinearLayout col = new LinearLayout(c);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER);
+        col.setPadding(dp(c, 4), dp(c, 6), dp(c, 4), dp(c, 6));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(c, 8));
+        bg.setColor(0x14FFFFFF);
+        col.setBackground(bg);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        if (row.getChildCount() > 0) {
+            clp.leftMargin = dp(c, 4);
+        }
+        TextView val = new TextView(c);
+        val.setText("-");
+        val.setTextSize(12);
+        val.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        val.setTextColor(0xFFF5F7FA);
+        val.setGravity(Gravity.CENTER);
+        val.setSingleLine(true);
+        val.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        col.addView(val);
+        TextView lab = new TextView(c);
+        lab.setText(label);
+        lab.setTextSize(9);
+        lab.setTextColor(0x99FFFFFF);
+        lab.setGravity(Gravity.CENTER);
+        col.addView(lab);
+        row.addView(col, clp);
+        return val;
+    }
+
+    static TextView pill(android.content.Context c, String text, int bgColor, int fgColor) {
+        TextView tv = new TextView(c);
+        tv.setTextSize(12);
+        tv.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        tv.setGravity(Gravity.CENTER);
+        tv.setSingleLine(true);
+        stylePill(tv, text, bgColor, fgColor);
+        return tv;
+    }
+
+    static void stylePill(TextView tv, String text, int bgColor, int fgColor) {
+        tv.setText(text);
+        tv.setTextColor(fgColor);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(tv.getContext(), 9));
+        bg.setColor(bgColor);
+        tv.setBackground(bg);
+    }
+
+    /** 每秒刷新状态卡：时长/已录制秒数/段数/大小/码率 + 状态徽标/描边/按钮文案 */
+    static void updateRecCard() {
+        if (recCard == null || recTimer == null) {
+            return;
+        }
+        android.content.Context c = appCtx != null ? appCtx : AppCore.ctx();
+        if (c == null) {
+            return;
+        }
+        QuadRecorder qr = AppCore.quadRec;
+        boolean dc = DashcamPage.dcActive;
+        boolean rec = dc && qr != null && qr.isRecording();
+        boolean sentryQuad = !dc && qr != null && qr.isRecording();
+        boolean sentrySingle = !dc && !sentryQuad && AppCore.countRecording() > 0;
+        boolean occupied = sentryQuad || sentrySingle;
+        long ms;
+        int segs;
+        long bytes;
+        String badge;
+        int accent;
+        boolean stopLabel;
+        boolean canToggle;
+        if (rec) {
+            ms = DashcamPage.elapsedMs();
+            segs = DashcamPage.dcSegCount;
+            bytes = DashcamPage.runBytes();
+            badge = "● 录制中";
+            accent = 0xFF34C759;
+            stopLabel = true;
+            canToggle = true;
+        } else if (dc) {
+            ms = 0L;
+            segs = DashcamPage.dcSegCount;
+            bytes = DashcamPage.runBytes();
+            badge = "● 启动中…";
+            accent = 0xFFFFB020;
+            stopLabel = true;
+            canToggle = true;
+        } else if (occupied) {
+            ms = 0L;
+            segs = 0;
+            bytes = 0L;
+            badge = sentryQuad ? "哨兵四向录制中" : "哨兵录制中";
+            accent = 0xFF26C6DA;
+            stopLabel = false;
+            canToggle = false;
+        } else {
+            boolean hasLast = DashcamPage.dcLastElapsedMs > 0
+                    || DashcamPage.dcLastBytes > 0 || DashcamPage.dcLastSegs > 0;
+            ms = hasLast ? DashcamPage.dcLastElapsedMs : 0L;
+            segs = hasLast ? DashcamPage.dcLastSegs : 0;
+            bytes = hasLast ? DashcamPage.dcLastBytes : 0L;
+            badge = hasLast ? "已停止" : "待机";
+            accent = 0xFF8A94A6;
+            stopLabel = false;
+            canToggle = true;
+        }
+        recTimer.setText(RecFormat.hms(ms));
+        String secLine = "已录制 " + RecFormat.seconds(ms) + " 秒";
+        if (occupied) {
+            secLine += sentryQuad ? "（相机被哨兵四向占用）" : "（相机被哨兵单路占用）";
+        }
+        recSecs.setText(secLine);
+        recSeg.setText(segs + " 段");
+        recSize.setText(occupied ? "-" : RecFormat.size(bytes));
+        int bit = (dc && DashcamPage.lastDcMbps > 0 ? DashcamPage.lastDcMbps
+                : SentryPrefs.quadBitMbps(c));
+        recRate.setText(bit + " Mbps");
+
+        String key = badge + "|" + stopLabel + "|" + canToggle;
+        if (!key.equals(recUiKey)) {
+            recUiKey = key;
+            recBadge.setText(badge);
+            recBadge.setTextColor(accent);
+            GradientDrawable dot = new GradientDrawable();
+            dot.setShape(GradientDrawable.OVAL);
+            dot.setColor(accent);
+            recDot.setBackground(dot);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(dp(c, 14));
+            bg.setColor(rec ? 0xE60E2118 : 0xE612161C);
+            bg.setStroke(dp(c, 1), rec ? 0x9934C759
+                    : (dc || occupied) ? 0x6626C6DA : 0x33FFFFFF);
+            recCard.setBackground(bg);
+            if (canToggle) {
+                stylePill(recToggle, stopLabel ? "■ 停止录制" : "● 开始录制",
+                        stopLabel ? 0xFFE5484D : 0xFF26C6DA,
+                        stopLabel ? 0xFFFFFFFF : 0xFF0A1418);
+            } else {
+                stylePill(recToggle, "哨兵占用中", 0x22FFFFFF, 0x88FFFFFF);
+            }
+            recToggle.setEnabled(canToggle);
+            recToggle.setAlpha(canToggle ? 1f : 0.55f);
+        }
+    }
+
+    static void startRecTicker() {
+        if (recHandler == null) {
+            recHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+        }
+        recHandler.removeCallbacks(REC_TICK);
+        recHandler.postDelayed(REC_TICK, 1000L);
+    }
+
+    static void stopRecTicker() {
+        if (recHandler != null) {
+            recHandler.removeCallbacks(REC_TICK);
+        }
+    }
+
+    /**
+     * v3.147：从悬浮窗拉起主界面并落到指定页（about/dashcam…）。
+     * 修复原「关于」只在 liveActivity 存活时后台切页、无 Activity 只 toast 的问题：
+     * 直接 startActivity(NEW_TASK|SINGLE_TOP) 交给 singleTask 主界面 → onNewIntent 消费 open_page；
+     * 极端 ROM 拦截后台启动时回落 root `am start` 兜底。
+     */
+    static void openMainPage(android.content.Context c, String page) {
+        android.content.Context ctx = appContext(c);
+        try {
+            android.content.Intent i = new android.content.Intent(ctx, MainActivity.class);
+            i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                    | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            if (page != null && !page.isEmpty()) {
+                i.putExtra("open_page", page);
+            }
+            ctx.startActivity(i);
+        } catch (Throwable t) {
+            final String pg = page == null ? "" : page;
+            AppCore.exe.execute(() -> AppCore.execAdbOrEngine(
+                    "am start -n " + ctx.getPackageName() + "/.MainActivity"
+                            + (pg.isEmpty() ? "" : " --es open_page " + pg)));
         }
     }
 }

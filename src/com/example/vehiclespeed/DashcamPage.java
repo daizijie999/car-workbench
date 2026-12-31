@@ -39,6 +39,10 @@ public final class DashcamPage {
     static int dcSegCount;                 // 当前分段号
     static final RecoveryPolicy dcRecovery = new RecoveryPolicy(); // v3.144 失败自愈受限策略
     static long dcStartMono;               // 本轮启动时刻（uptime，判启动失败）
+    // v3.147：本轮首次会话目录名（悬浮窗统计本轮总大小）+ 停止后保留末次状态供悬浮窗展示
+    static String dcFirstSession;
+    static long dcLastElapsedMs, dcLastBytes;
+    static int dcLastSegs;
 
     static boolean isOn() {
         return dcActive;
@@ -171,11 +175,31 @@ public final class DashcamPage {
         return String.format(java.util.Locale.US, "%02d:%02d", s / 60, s % 60);
     }
 
+    /** v3.147：本轮已录制毫秒（未起录返回 0；悬浮窗状态卡计时用） */
+    static long elapsedMs() {
+        if (dcStartTs <= 0) {
+            return 0L;
+        }
+        return Math.max(0L, android.os.SystemClock.uptimeMillis() - dcStartTs);
+    }
+
+    /** v3.147：本轮录制已写入总字节（按本轮首个会话目录起统计全部同级分段目录） */
+    static long runBytes() {
+        File root = AppCore.sessionDir != null ? AppCore.sessionDir.getParentFile() : null;
+        try {
+            return RecFormat.sessionBytes(root, dcFirstSession);
+        } catch (Throwable ignore) {
+            return 0L;
+        }
+    }
+
     // ---------------- 开关 ----------------
 
-    /** 开/关（悬浮球与页面共用；Context 化，无 Activity 也能停） */
+    /** 开/关（悬浮球与页面共用；Context 化，无 Activity 也能停）
+     *  v3.147 修复：仅 dcActive（本轮记录仪）时走 stopEngine；哨兵四向/单路占用时交给 start() 守卫提示，
+     *  不再把哨兵的 quadRec 误当记录仪停掉。 */
     static void toggle(android.content.Context c) {
-        if (dcActive || (AppCore.quadRec != null && AppCore.quadRec.isRecording())) {
+        if (dcActive) {
             stopEngine(c);
             return;
         }
@@ -222,6 +246,10 @@ public final class DashcamPage {
         }
         File session = SentryStorage.newDashcamSession(dcRoot);
         AppCore.sessionDir = session;
+        dcFirstSession = session.getName(); // v3.147：本轮首个会话（悬浮窗大小统计起点）
+        dcLastElapsedMs = 0;
+        dcLastBytes = 0;
+        dcLastSegs = 0;
         int mbps = SentryPrefs.quadBitMbps(act);
         int[] sz = SentryPrefs.quadResSize(SentryPrefs.quadRes(act), true); // 固定 16:9
         AppCore.log("[行车记录仪] 会话 → Dashcam/" + session.getName()
@@ -245,6 +273,13 @@ public final class DashcamPage {
     }
 
     static void stopEngine(android.content.Context act) {
+        // v3.147：停止前定格末次状态（悬浮窗矩形状态卡继续显示「已停止」）
+        if (dcStartTs > 0) {
+            dcLastElapsedMs = Math.max(0L,
+                    android.os.SystemClock.uptimeMillis() - dcStartTs);
+        }
+        dcLastBytes = runBytes();
+        dcLastSegs = dcSegCount;
         if (sDcSegTask != null) {
             AppCore.ui.removeCallbacks(sDcSegTask);
         }

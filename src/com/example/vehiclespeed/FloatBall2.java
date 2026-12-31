@@ -75,12 +75,20 @@ public final class FloatBall2 {
         }
     }
 
-    /** App 启动恢复（MainActivity.onCreate 调用，与 FloatBall.restore 并排） */
+    /** App 启动恢复（MainActivity.onCreate 调用，与 FloatBall.restore 并排）；v3.147 静默恢复不弹提示 */
     public static void restore(android.content.Context c) {
         if (ball == null && enabled(c)) {
-            show(c);
+            boolean old = silent;
+            silent = true;
+            try {
+                show(c);
+            } finally {
+                silent = old;
+            }
         }
     }
+
+    static boolean silent; // v3.147：restore 静默路径（无副屏/无权限不重复 toast）
 
     // ---------- 副屏探测 ----------
 
@@ -315,13 +323,17 @@ public final class FloatBall2 {
                 }
                 AppCore.log("[副屏球] ✗ 未检测到副驾屏（目标 " + displayId(c0)
                         + "，可见屏: " + seen + "）");
-                AppCore.toast("未检测到副驾屏（目标 displayId " + displayId(c0)
-                        + "，实际可见屏: " + seen + "）");
+                if (!silent) {
+                    AppCore.toast("未检测到副驾屏（目标 displayId " + displayId(c0)
+                            + "，实际可见屏: " + seen + "）");
+                }
                 return;
             }
             if (!android.provider.Settings.canDrawOverlays(c0)) {
                 AppCore.log("[副屏球] ✗ 无悬浮窗权限");
-                AppCore.toast("无悬浮窗权限，请先在系统设置授予");
+                if (!silent) {
+                    AppCore.toast("无悬浮窗权限，请先在系统设置授予");
+                }
                 return;
             }
             // 关键：createDisplayContext → 该屏专属 WM，addView 即落副屏

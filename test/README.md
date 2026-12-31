@@ -8,12 +8,12 @@
 ```bash
 cd test
 javac -nowarn -d out \
-  ../src/com/example/vehiclespeed/{TripEngine,EnergyGuard,PavasValue,LedgerExporter,TripStats,ChargeCycleLedger,ConfigSnapshot,EventTimeline,PropRecorderCore,EdgeFilter,StorageLimitPolicy,RecoveryPolicy,WallpaperUpload}.java \
+  ../src/com/example/vehiclespeed/{TripEngine,EnergyGuard,PavasValue,LedgerExporter,TripStats,ChargeCycleLedger,ConfigSnapshot,EventTimeline,PropRecorderCore,EdgeFilter,StorageLimitPolicy,RecoveryPolicy,WallpaperUpload,RecFormat}.java \
   com/example/vehiclespeed/Test*.java
 for t in TestTripEngine TestEnergyGuard TestPavasValue TestLedgerExporter \
          TestTripStats TestChargeCycleLedger TestConfigSnapshot TestEventTimeline \
          TestPropRecorderCore TestEdgeFilter TestStorageLimitPolicy TestRecoveryPolicy \
-         TestWallpaperUpload; do
+         TestWallpaperUpload TestRecFormat; do
   java -cp out com.example.vehiclespeed.$t
 done
 ```
@@ -37,6 +37,7 @@ done
 | `TestStorageLimitPolicy` | v3.144 独立上限、满盘删到仅剩当前、keepDir 保护、stillFull 上报 | 11 |
 | `TestRecoveryPolicy` | v3.144 录制失败自愈冷却、递增退避、连续失败上限与清零 | 9 |
 | `TestWallpaperUpload` | v3.145 互传壁纸：文件名净化剥路径、图片扩展名口径、重名 (1)(2) 递增、空洞补位、大小写不敏感、目录自动 mkdirs | 49 |
+| `TestRecFormat` | v3.147 悬浮窗状态卡：时长 HH:MM:SS、已录制秒数取整、B/KB/MB/GB 大小格式化、本轮会话目录字节统计 | 27 |
 
 > 注意：`TripStore`/`TripRecorder`/`TripPage`/`EnergyStore`/`EnergyMonitor`/`EnergyPage`/
 > `InsightsPage`/`LedgerToolsPage`/`PropCapture`/`LedgerExport`/`ConfigSnapshotStore`/
